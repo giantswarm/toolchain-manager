@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/giantswarm/mcp-toolkit/brand"
+	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/giantswarm/toolchain-manager/internal/packages"
@@ -29,7 +29,7 @@ func TestInitializeDeclaresTheGiantSwarmIcon(t *testing.T) {
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := resp.Result.ServerInfo.Icons, []mcp.Icon{brand.GiantSwarmIcon()}; !reflect.DeepEqual(got, want) {
+	if got, want := resp.Result.ServerInfo.Icons, []mcp.Icon{brandmcpgo.GiantSwarmIcon()}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("serverInfo.icons = %+v, want %+v", got, want)
 	}
 }
