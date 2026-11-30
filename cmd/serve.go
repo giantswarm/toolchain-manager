@@ -13,7 +13,7 @@ import (
 
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-oauth/requeststate"
-	"github.com/giantswarm/mcp-toolkit/urlelicitation"
+	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
@@ -257,7 +257,8 @@ func urlElicitor() (*api.URLElicitor, error) {
 	if sealer == nil {
 		return nil, nil
 	}
-	return urlelicitation.New(sealer, urlelicitation.WithExpired(func(err error) bool {
-		return errors.Is(err, requeststate.ErrExpired)
-	}))
+	return urlelicitationmcpgo.New(sealer,
+		urlelicitationmcpgo.WithExpired(func(err error) bool { return errors.Is(err, requeststate.ErrExpired) }),
+		urlelicitationmcpgo.WithLogger(slog.Default()),
+	)
 }

@@ -3,14 +3,16 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"strings"
 
-	"github.com/giantswarm/mcp-toolkit/brand"
+	"github.com/giantswarm/mcp-oauth/providers"
+	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
+	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	"github.com/giantswarm/toolchain-manager/internal/binaries"
+	"github.com/giantswarm/toolchain-manager/internal/identity"
 	"github.com/giantswarm/toolchain-manager/internal/packages"
 )
 
@@ -23,6 +25,25 @@ const (
 )
 
 const instructions = "Build toolchains for coding agents. A toolchain is a named set of tools published as its own OCI image, mounted read-only into a Session at /opt/kagent/tools/<name> beside the unchanged Harness image, its bin/ on PATH. search_packages finds a package source's packages with their versions per branch and, for an exact name, the dependency closure apk installs (packages and shared libraries). add_packages and add_binary write the toolchain's Dockerfile from the picked packages and release binaries, each pinned (a package to its branch's version, a binary to its version and checksum), with a wrapper in bin/ per tool that sets its environment: pass the Dockerfile they returned to change the same toolchain again; a hand-written Dockerfile is refused, since the manager does not edit it. init_source renders the files of a new toolchain source repository: its layout, the CI that runs the toolchain contract check on every pull request and publishes each changed toolchain on a merge, optional Renovate and one example toolchain. They write to no repository: the files are returned."
+
+// URLElicitor relays URL elicitations with state bound to a validated caller.
+type URLElicitor = urlelicitationmcpgo.Elicitor[*providers.UserInfo]
+
+// relayURLElicitations passes URL interactions muster requests on to the
+// tool's caller, with requestState sealed for that caller.
+func relayURLElicitations(elicitor *URLElicitor) mcpserver.ToolHandlerMiddleware {
+	return urlelicitationmcpgo.RelayMiddleware(elicitor, userOf)
+}
+
+// userOf is the caller as the request state is sealed for: the issuer,
+// subject and client of the Dex ID token the guard validated.
+func userOf(ctx context.Context) (*providers.UserInfo, bool) {
+	id, ok := identity.FromContext(ctx)
+	if !ok {
+		return nil, false
+	}
+	return &providers.UserInfo{Issuer: id.Issuer, ID: id.Subject, ClientID: id.ClientID, Email: id.Email}, true
+}
 
 // NewMCPServer builds the MCP server of the service's tools.
 func NewMCPServer(svc *Service, version string) *mcpserver.MCPServer {
@@ -42,9 +63,9 @@ func NewMCPServer(svc *Service, version string) *mcpserver.MCPServer {
 	opts := []mcpserver.ServerOption{
 		mcpserver.WithToolCapabilities(false),
 		mcpserver.WithInstructions(instr),
-		brand.WithGiantSwarmIcon(),
+		brandmcpgo.WithGiantSwarmIcon(),
 	}
-	opts = append(opts, mcpserver.WithToolHandlerMiddleware(relayURLElicitations(svc.URLElicitations, slog.Default())))
+	opts = append(opts, mcpserver.WithToolHandlerMiddleware(relayURLElicitations(svc.URLElicitations)))
 	s := mcpserver.NewMCPServer("toolchain-manager", version, opts...)
 	t := &tools{svc: svc}
 
