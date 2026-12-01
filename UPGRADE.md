@@ -28,9 +28,10 @@ the equivalent new names, apart from the CA volume's name and path.
   hosts in `allowPrivateIPJWKSHosts`. An entry you write is used as written:
   list a private JWKS host in it, or every call is refused with 401.
 - **Resource identifier.** `oauth.authorizationServer.issuer` names the server
-  in its protected resource metadata. Empty, it is the in-cluster Service URL
-  muster calls, over `http`, which also sets `OAUTH_ALLOW_INSECURE_HTTP` and
-  makes mcp-oauth log a security warning at startup.
+  in its protected resource metadata. Empty, it is
+  `https://toolchain-manager.<global.domain>`. An installation that sets
+  neither fails to render: set `oauth.authorizationServer.issuer` to the
+  server's https URL.
 - **Stateless endpoint.** `/mcp` hands out no `Mcp-Session-Id`; any replica
   answers any request.
 - **Challenges.** A call without a valid token gets mcp-oauth's 401 with

@@ -10,6 +10,8 @@ oauth:
         acceptedTypHeaders: ["", JWT]
         allowPrivateIPJWKSHosts: [dex.example.com]
         openIDProvider: true
+global:
+  domain: example.com
 owners:
   groups: [admins]
 muster:

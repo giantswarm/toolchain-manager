@@ -405,7 +405,7 @@
                     "properties": {
                         "issuer": {
                             "type": "string",
-                            "description": "Base URL of this server, its resource identifier in the protected resource metadata (`OAUTH_ISSUER`). Empty: `http://<name>.<namespace>.svc.cluster.local:<service.port>`, the address muster calls; an `http` URL that is not loopback also sets `OAUTH_ALLOW_INSECURE_HTTP`."
+                            "description": "Base URL of this server, its resource identifier in the protected resource metadata (`OAUTH_ISSUER`; https). Empty: `https://<name>.<global.domain>`; with neither set, a trusted issuer fails the render."
                         }
                     }
                 },

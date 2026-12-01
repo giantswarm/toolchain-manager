@@ -12,6 +12,8 @@ release:
   name: toolchain-manager
   namespace: agent-platform
 set:
+  global:
+    domain: example.com
   auth:
     dex:
       issuerURL: https://dex.example.com

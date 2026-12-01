@@ -26,6 +26,8 @@ tests:
 
   - it: trusts Dex from the deprecated auth.dex keys
     set:
+      global:
+        domain: example.com
       auth:
         dex:
           issuerURL: https://dex.example.com/
@@ -52,9 +54,9 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OAUTH_ISSUER
-            value: http://toolchain-manager.agent-platform.svc.cluster.local:8080
+            value: https://toolchain-manager.example.com
       - template: templates/deployment.yaml
-        contains:
+        notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: OAUTH_ALLOW_INSECURE_HTTP
@@ -122,6 +124,17 @@ tests:
             mountPath: /etc/toolchain-manager/trusted-issuer-ca/0
             readOnly: true
 
+  - it: needs an https issuer or global.domain with a trusted issuer
+    set:
+      auth:
+        dex:
+          issuerURL: https://dex.example.com
+        trustedAudiences: [muster]
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorPattern: oauth.authorizationServer.issuer is required
+
   - it: needs an authorization server to advertise
     set:
       oauth:
@@ -137,6 +150,8 @@ tests:
 
   - it: prefers oauth.requestStateSecret over the deprecated auth.requestStateSecret
     set:
+      global:
+        domain: example.com
       auth:
         dex:
           issuerURL: https://dex.example.com

@@ -54,7 +54,8 @@ oauth.* layout, else from the deprecated auth.* key it replaces:
                         auth.dex.caSecret and the audiences
   authorizationServers  oauth.resourceServer.authorizationServers, else the
                         openIDProvider issuers
-  issuer                oauth.authorizationServer.issuer, else the Service URL
+  issuer                oauth.authorizationServer.issuer, else
+                        https://<name>.<global.domain>, else the render fails
   requestState          oauth.requestStateSecret, else auth.requestStateSecret
 mounts lists the CA Secrets to mount, each {volume, dir, secret, key}.
 */}}
@@ -101,7 +102,9 @@ mounts lists the CA Secrets to mount, each {volume, dir, secret, key}.
 {{- fail "oauth.resourceServer.authorizationServers names no issuer and no trusted issuer is marked openIDProvider: MCP clients discover the authorization server from the protected resource metadata (RFC 9728)" -}}
 {{- end -}}
 {{- $_ = set $r "authorizationServers" $servers -}}
-{{- $issuer := $o.authorizationServer.issuer | default (printf "http://%s.%s.svc.cluster.local:%v" (include "name" .) .Release.Namespace .Values.service.port) -}}
+{{- $domain := dig "domain" "" (.Values.global | default dict) -}}
+{{- $derived := ternary (printf "https://%s.%s" (include "name" .) $domain) "" (ne $domain "") -}}
+{{- $issuer := required "oauth.authorizationServer.issuer is required with a trusted issuer (or set global.domain): the https URL this server names itself by in its protected resource metadata (RFC 9728)" ($o.authorizationServer.issuer | default $derived) -}}
 {{- $_ = set $r "issuer" $issuer -}}
 {{- $host := (urlParse $issuer).hostname -}}
 {{- $_ = set $r "insecure" (and (hasPrefix "http://" $issuer) (not (has $host (list "localhost" "127.0.0.1" "::1")))) -}}

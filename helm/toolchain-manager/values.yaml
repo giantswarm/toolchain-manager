@@ -61,10 +61,9 @@ oauth:
   # (`OAUTH_ENABLE_AUTHORIZATION_SERVER=false`).
   authorizationServer:
     # -- Base URL of this server, its resource identifier in the protected
-    # resource metadata (`OAUTH_ISSUER`). Empty:
-    # `http://<name>.<namespace>.svc.cluster.local:<service.port>`, the
-    # address muster calls; an `http` URL that is not loopback also sets
-    # `OAUTH_ALLOW_INSECURE_HTTP`.
+    # resource metadata (`OAUTH_ISSUER`; https). Empty:
+    # `https://<name>.<global.domain>`; with neither set, a trusted issuer
+    # fails the render.
     issuer: ""
   # -- Existing Secret in the release namespace with the 32-byte key (base64
   # or hex) that seals the requestState of a URL interaction relayed to the
