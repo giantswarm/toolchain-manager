@@ -5,14 +5,27 @@
 #
 #   https://docs.giantswarm.io/tutorials/fleet-management/app-platform/app-configuration/#basic-values-merging-example
 #
+global:
+  # -- The installation's base domain. With it, the server's https URL
+  # (`oauth.authorizationServer.issuer`) defaults to
+  # `https://<name>.<global.domain>`.
+  domain: ""
+
 image:
-  # -- Image repository below `registry.domain`.
-  name: "giantswarm/toolchain-manager"
+  # -- Image registry. Empty uses the deprecated `registry.domain`, else
+  # `gsoci.azurecr.io`.
+  registry: ""
+  # -- Image repository. Empty uses the deprecated `image.name`, else
+  # `giantswarm/toolchain-manager`.
+  repository: ""
   # -- Image tag; empty is the chart's appVersion.
   tag: ""
   pullPolicy: IfNotPresent
+  # -- Deprecated: use `image.repository`.
+  name: ""
 registry:
-  domain: gsoci.azurecr.io
+  # -- Deprecated: use `image.registry`.
+  domain: ""
 
 replicaCount: 1
 
@@ -37,7 +50,14 @@ service:
 # a valid token and the source tools are served; without one the package and
 # Dockerfile tools only are served, to anyone who reaches the Service.
 oauth:
+  # -- Authenticate every MCP call. Takes effect with a trusted issuer
+  # (`oauth.resourceServer.trustedIssuers` or the deprecated `auth.dex.*`);
+  # off, or without one, only the package and Dockerfile tools are served.
+  enabled: true
   resourceServer:
+    # -- The main protected resource, by its full URL (`OAUTH_RESOURCE`).
+    # Empty uses the issuer.
+    resource: ""
     # -- Issuers the protected resource metadata names as authorization
     # servers (`OAUTH_AUTHORIZATION_SERVERS`); each must be a trusted issuer.
     # Empty: the trusted issuers marked `openIDProvider`.
@@ -57,9 +77,11 @@ oauth:
     # (`OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS`), as MCP requires. Off while the
     # platform forwards ID tokens (giantswarm/giantswarm#39102).
     requireResourceAccessTokens: false
-  # toolchain-manager runs no authorization server of its own
-  # (`OAUTH_ENABLE_AUTHORIZATION_SERVER=false`).
   authorizationServer:
+    # -- Always false: toolchain-manager runs no authorization server of its
+    # own (`OAUTH_ENABLE_AUTHORIZATION_SERVER=false`); the key keeps the
+    # values layout of the other MCP servers.
+    enabled: false  # @schema const: false
     # -- Base URL of this server, its resource identifier in the protected
     # resource metadata (`OAUTH_ISSUER`; https). Empty:
     # `https://<name>.<global.domain>`; with neither set, a trusted issuer
@@ -94,7 +116,7 @@ auth:
       name: ""
       key: ca.crt
   # -- Deprecated: the `audiences` of an `oauth.resourceServer.trustedIssuers`
-  # entry. Together with `muster.mcpServer.requiredAudiences`.
+  # entry. Together with `muster.mcpServer.auth.requiredAudiences`.
   trustedAudiences: []
   # -- Deprecated: use `oauth.requestStateSecret`.
   requestStateSecret:
@@ -174,7 +196,18 @@ muster:
     description: "Toolchains for coding agents: sources, package search, binaries and the Dockerfile they are built from"
     # -- Tool call timeout in seconds; 0 keeps muster's default.
     timeout: 0
-    # -- Audiences muster requests at login and forwards in the token.
+    # -- How muster authenticates to this server. `forwardToken` makes muster
+    # forward the session's Dex ID token as every call's bearer, accepted
+    # through the OpenID Provider's trusted issuer entry. Leave it on: the
+    # server accepts only tokens of its trusted issuers. `requiredAudiences` are extra
+    # audiences muster requests at login, which that token then carries; the
+    # entry built from the deprecated `auth.dex.*` accepts them. Pinned to
+    # the App (`authorizationServer`), muster forwards the ID token in
+    # `X-Muster-Id-Token` instead.
+    auth:
+      forwardToken: true
+      requiredAudiences: []  # @schema item: string
+    # -- Deprecated: use `muster.mcpServer.auth.requiredAudiences`.
     requiredAudiences: []
     # -- Pin the registration to the toolchain-manager's GitHub App instead
     # of `github.grantApp`'s provider App (the shape before muster kept
@@ -219,6 +252,98 @@ muster:
         toolchain_build_status: Allow  # @schema enum: [Allow, Ask, Block]
         update_toolchain: Allow  # @schema enum: [Allow, Ask, Block]
         deprecate_toolchain: Allow  # @schema enum: [Allow, Ask, Block]
+
+observability:
+  otel:
+    # -- OTLP endpoint traces are exported to, e.g.
+    # `http://otlp-gateway.kube-system.svc:4317`. Empty exports nothing; the
+    # W3C propagator still carries an inbound traceparent.
+    endpoint: ""
+    # -- OTLP protocol.
+    protocol: grpc  # @schema enum: [grpc, http/protobuf]
+    # -- OTEL_EXPORTER_OTLP_HEADERS, e.g. `X-Scope-OrgID=giantswarm` for a
+    # multi-tenant collector.
+    headers: ""
+    # -- Appended to the downward-API k8s.namespace.name, k8s.pod.name and
+    # k8s.node.name in OTEL_RESOURCE_ATTRIBUTES, e.g.
+    # `deployment.environment=glean`.
+    resourceAttributes: ""
+    # -- OTEL_TRACES_SAMPLER. The parent-based samplers follow the caller's
+    # sampling decision.
+    sampler: parentbased_traceidratio
+    # -- OTEL_TRACES_SAMPLER_ARG: the ratio of root traces sampled.
+    samplerArg: "0.1"
+  metrics:
+    # -- Serve Prometheus metrics on `GET /metrics` of the `metrics` port:
+    # `mcp_server_operation_duration_seconds` per tool. Off,
+    # `OTEL_METRICS_EXPORTER=none`: nothing is served.
+    enabled: true
+    # -- Port of the metrics listener, apart from the MCP port so the OAuth
+    # guard never covers it.
+    port: 9464
+
+serviceMonitor:
+  # -- Render a ServiceMonitor for the `metrics` port. Also needs
+  # `observability.metrics.enabled`.
+  enabled: false
+  # -- Scrape interval; empty uses the Prometheus Operator default.
+  interval: ""
+  # -- Labels on the ServiceMonitor, beside the chart's own. The Giant Swarm
+  # observability platform routes a scrape to a Mimir tenant by
+  # `observability.giantswarm.io/tenant`; a monitor without it writes to no
+  # tenant.
+  labels:  # @schema additionalProperties: true
+    observability.giantswarm.io/tenant: giantswarm
+
+httpRoute:
+  # -- Expose the service through a Gateway API HTTPRoute.
+  enabled: false
+  # -- parentRefs of the HTTPRoute (required when enabled).
+  parentRefs: []  # @schema item: object ; itemProperties: {name: {type: string}, namespace: {type: string}, sectionName: {type: string}, kind: {type: string}, group: {type: string}, port: {type: integer}}
+  # -- Hostnames matched by the route.
+  hostnames: []
+  # -- Annotations on the HTTPRoute.
+  annotations: {}  # @schema additionalProperties: true
+  # -- Labels on the HTTPRoute.
+  labels: {}  # @schema additionalProperties: true
+
+networkPolicy:
+  # -- Create a Kubernetes NetworkPolicy for the pod, restricting its ingress
+  # and egress. Off by default: on Cilium without
+  # `policy-cidr-match-mode: nodes`, an `ipBlock` never matches the API
+  # server on the control-plane nodes, so `allowKubeAPI` cannot reach it and
+  # the source tools and updates stop. Turn it on where the API server is
+  # outside the cluster or listed in `egressCIDRs`.
+  enabled: false
+  # -- NetworkPolicy peers allowed to reach the MCP port. Pod selectors alone
+  # match the release namespace.
+  gatewayPeers:  # @schema item: object ; itemProperties: {podSelector: {type: object, additionalProperties: true}, namespaceSelector: {type: object, additionalProperties: true}, ipBlock: {type: object, additionalProperties: true}}
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: muster
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: agentgateway
+  # -- Additional namespaces allowed to reach the MCP port. Each allows all
+  # its pods (label kubernetes.io/metadata.name).
+  ingressNamespaces: []
+  # -- Extra egress CIDRs, such as the API server's addresses.
+  egressCIDRs: []
+  # -- Allow egress to the Kubernetes API server on 443 and 6443 (the source
+  # tools and the updates' ConfigMap).
+  allowKubeAPI: true
+  # -- NetworkPolicy peers allowed to scrape metrics.
+  metricsPeers:  # @schema item: object ; itemProperties: {podSelector: {type: object, additionalProperties: true}, namespaceSelector: {type: object, additionalProperties: true}, ipBlock: {type: object, additionalProperties: true}}
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: alloy
+          app.kubernetes.io/instance: alloy-metrics
+  # -- Additional namespaces allowed to scrape metrics. Each allows all its
+  # pods.
+  metricsNamespaces: []
 
 resources:
   requests:

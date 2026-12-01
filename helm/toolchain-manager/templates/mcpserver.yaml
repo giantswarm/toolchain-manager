@@ -54,11 +54,11 @@ spec:
       grantScope: subject
     forwardIdentity: true
     {{- else }}
-    forwardToken: true
+    forwardToken: {{ dig "auth" "forwardToken" true .Values.muster.mcpServer }}
     providerApps:
       - {{ .Values.github.grantApp | quote }}
     {{- end }}
-    {{- with .Values.muster.mcpServer.requiredAudiences }}
+    {{- with include "toolchain-manager.requiredAudiences" . | fromJsonArray }}
     requiredAudiences:
       {{- toYaml . | nindent 6 }}
     {{- end }}

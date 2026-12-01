@@ -4,7 +4,10 @@
   "auth.dex.jwksURL" (list $o.dex.jwksURL "the jwksURI of an oauth.resourceServer.trustedIssuers entry")
   "auth.dex.caSecret.name" (list $o.dex.caSecret.name "the certificateAuthority.secretKeyRef of an oauth.resourceServer.trustedIssuers entry")
   "auth.trustedAudiences" (list $o.trustedAudiences "the audiences of an oauth.resourceServer.trustedIssuers entry")
-  "auth.requestStateSecret.name" (list $o.requestStateSecret.name "oauth.requestStateSecret") }}
+  "auth.requestStateSecret.name" (list $o.requestStateSecret.name "oauth.requestStateSecret")
+  "image.name" (list .Values.image.name "image.repository")
+  "registry.domain" (list .Values.registry.domain "image.registry")
+  "muster.mcpServer.requiredAudiences" (list .Values.muster.mcpServer.requiredAudiences "muster.mcpServer.auth.requiredAudiences") }}
 {{- $set := list }}
 {{- range $key := keys $deprecated | sortAlpha }}{{ if index $deprecated $key 0 }}{{ $set = append $set $key }}{{ end }}{{ end }}
 toolchain-manager serves its MCP endpoint at http://{{ include "name" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}{{ .Values.mcp.path }}

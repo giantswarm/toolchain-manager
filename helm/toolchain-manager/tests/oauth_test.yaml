@@ -20,9 +20,11 @@ tests:
             name: OAUTH_ENABLE_AUTHORIZATION_SERVER
             value: "false"
       - template: templates/deployment.yaml
-        lengthEqual:
+        notContains:
           path: spec.template.spec.containers[0].env
-          count: 1
+          content:
+            name: OAUTH_TRUSTED_ISSUERS
+          any: true
 
   - it: trusts Dex from the deprecated auth.dex keys
     set:

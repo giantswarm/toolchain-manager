@@ -39,10 +39,69 @@ app.kubernetes.io/instance: {{ .Release.Name | quote }}
 
 {{/*
 "true" when every MCP call is authenticated by the person's Dex ID token and
-the source tools are served: a trusted issuer is configured.
+the source tools are served: oauth.enabled and a trusted issuer is configured.
 */}}
 {{- define "toolchain-manager.auth" -}}
-{{- if (include "toolchain-manager.oauth" . | fromJson).trustedIssuers }}true{{ else }}false{{ end -}}
+{{- if and .Values.oauth.enabled (include "toolchain-manager.oauth" . | fromJson).trustedIssuers }}true{{ else }}false{{ end -}}
+{{- end -}}
+
+{{/*
+The image reference: image.registry, else the deprecated registry.domain,
+else gsoci.azurecr.io; image.repository, else the deprecated image.name,
+else giantswarm/toolchain-manager; image.tag, else the chart's appVersion.
+*/}}
+{{- define "toolchain-manager.image" -}}
+{{- $registry := .Values.image.registry | default .Values.registry.domain | default "gsoci.azurecr.io" -}}
+{{- $repository := .Values.image.repository | default .Values.image.name | default "giantswarm/toolchain-manager" -}}
+{{- printf "%s/%s:%s" $registry $repository (.Values.image.tag | default .Chart.AppVersion) -}}
+{{- end -}}
+
+{{/*
+The audiences muster requests at login: muster.mcpServer.auth.requiredAudiences,
+else the deprecated muster.mcpServer.requiredAudiences.
+*/}}
+{{- define "toolchain-manager.requiredAudiences" -}}
+{{- $m := .Values.muster.mcpServer -}}
+{{- toJson (dig "auth" "requiredAudiences" list $m | default $m.requiredAudiences | default list) -}}
+{{- end -}}
+
+{{/*
+Where an http(s) URL is reached, as "<namespace>:<port>" for an in-cluster
+Service host (<svc>.<namespace>[.svc[.cluster.local]]), else ":<port>".
+Without a port in the URL: 443 for https, else 80. Empty for an empty URL.
+Usage: include "toolchain-manager.urlTarget" "http://muster.agent-platform.svc.cluster.local:8090/mcp"
+*/}}
+{{- define "toolchain-manager.urlTarget" -}}
+{{- with . -}}
+{{- $url := urlParse (ternary . (printf "http://%s" .) (contains "://" .)) -}}
+{{- $hostPort := splitList ":" $url.host -}}
+{{- $port := ternary "443" "80" (eq $url.scheme "https") -}}
+{{- if eq (len $hostPort) 2 }}{{ $port = index $hostPort 1 }}{{ end -}}
+{{- $labels := splitList "." (first $hostPort) -}}
+{{- $namespace := "" -}}
+{{- if or (eq (len $labels) 2) (and (ge (len $labels) 3) (eq (index $labels 2) "svc")) -}}
+{{- $namespace = index $labels 1 -}}
+{{- end -}}
+{{- printf "%s:%s" $namespace $port -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The OTLP collector the traces go to, as urlTarget renders it. Without a port
+in the endpoint: 443 for https, else the protocol's (4317 gRPC, 4318 HTTP).
+Empty without an endpoint.
+*/}}
+{{- define "toolchain-manager.otlpTarget" -}}
+{{- $otel := .Values.observability.otel -}}
+{{- with $otel.endpoint -}}
+{{- $url := urlParse (ternary . (printf "http://%s" .) (contains "://" .)) -}}
+{{- if or (contains ":" $url.host) (eq $url.scheme "https") -}}
+{{- include "toolchain-manager.urlTarget" . -}}
+{{- else -}}
+{{- $target := include "toolchain-manager.urlTarget" (printf "http://%s:%s" $url.host (ternary "4318" "4317" (eq $otel.protocol "http/protobuf"))) -}}
+{{- $target -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -56,6 +115,7 @@ oauth.* layout, else from the deprecated auth.* key it replaces:
                         openIDProvider issuers
   issuer                oauth.authorizationServer.issuer, else
                         https://<name>.<global.domain>, else the render fails
+  resource              oauth.resourceServer.resource
   requestState          oauth.requestStateSecret, else auth.requestStateSecret
 mounts lists the CA Secrets to mount, each {volume, dir, secret, key}.
 */}}
@@ -93,7 +153,7 @@ mounts lists the CA Secrets to mount, each {volume, dir, secret, key}.
 {{- $issuers = list $entry -}}
 {{- end -}}
 {{- $_ := set $r "trustedIssuers" $issuers -}}
-{{- if $issuers -}}
+{{- if and $issuers $o.enabled -}}
 {{- $servers := $rs.authorizationServers -}}
 {{- if not $servers -}}
 {{- range $issuers }}{{ if .openIDProvider }}{{ $servers = append $servers .issuer }}{{ end }}{{ end -}}
@@ -108,17 +168,18 @@ mounts lists the CA Secrets to mount, each {volume, dir, secret, key}.
 {{- $_ = set $r "issuer" $issuer -}}
 {{- $host := (urlParse $issuer).hostname -}}
 {{- $_ = set $r "insecure" (and (hasPrefix "http://" $issuer) (not (has $host (list "localhost" "127.0.0.1" "::1")))) -}}
+{{- $_ = set $r "resource" $rs.resource -}}
 {{- end -}}
 {{- $_ = set $r "requestState" (ternary $o.requestStateSecret .Values.auth.requestStateSecret (ne $o.requestStateSecret.name "")) -}}
 {{- toJson $r -}}
 {{- end -}}
 
 {{/*
-The trusted audiences: auth.trustedAudiences and the ones muster requests,
-which every forwarded token carries.
+The trusted audiences: auth.trustedAudiences and the ones muster requests
+(toolchain-manager.requiredAudiences), which every forwarded token carries.
 */}}
 {{- define "toolchain-manager.audiences" -}}
-{{- $a := concat (.Values.auth.trustedAudiences | default list) (.Values.muster.mcpServer.requiredAudiences | default list) | uniq -}}
+{{- $a := concat (.Values.auth.trustedAudiences | default list) (include "toolchain-manager.requiredAudiences" . | fromJsonArray) | uniq -}}
 {{- if not $a }}{{ fail "auth.trustedAudiences names no audience: the Dex client ids whose ID tokens muster forwards" }}{{ end -}}
 {{- join "," $a -}}
 {{- end -}}

@@ -52,7 +52,7 @@
                 },
                 "trustedAudiences": {
                     "type": "array",
-                    "description": "Deprecated: the `audiences` of an `oauth.resourceServer.trustedIssuers` entry. Together with `muster.mcpServer.requiredAudiences`."
+                    "description": "Deprecated: the `audiences` of an `oauth.resourceServer.trustedIssuers` entry. Together with `muster.mcpServer.auth.requiredAudiences`."
                 }
             }
         },
@@ -122,13 +122,14 @@
             }
         },
         "global": {
-            "type": [
-                "object",
-                "null"
-            ],
+            "type": "object",
             "description": "Global values shared between all subcharts and the platform.",
             "additionalProperties": true,
             "properties": {
+                "domain": {
+                    "type": "string",
+                    "description": "The installation's base domain. With it, the server's https URL (`oauth.authorizationServer.issuer`) defaults to `https://<name>.<global.domain>`."
+                },
                 "podSecurityStandards": {
                     "type": "object",
                     "additionalProperties": true
@@ -139,16 +140,76 @@
             "type": "object",
             "additionalProperties": true
         },
+        "httpRoute": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "annotations": {
+                    "type": "object",
+                    "description": "Annotations on the HTTPRoute.",
+                    "additionalProperties": true
+                },
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Expose the service through a Gateway API HTTPRoute."
+                },
+                "hostnames": {
+                    "type": "array",
+                    "description": "Hostnames matched by the route."
+                },
+                "labels": {
+                    "type": "object",
+                    "description": "Labels on the HTTPRoute.",
+                    "additionalProperties": true
+                },
+                "parentRefs": {
+                    "type": "array",
+                    "description": "parentRefs of the HTTPRoute (required when enabled).",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "group": {
+                                "type": "string"
+                            },
+                            "kind": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            },
+                            "namespace": {
+                                "type": "string"
+                            },
+                            "port": {
+                                "type": "integer"
+                            },
+                            "sectionName": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "image": {
             "type": "object",
             "additionalProperties": false,
             "properties": {
                 "name": {
                     "type": "string",
-                    "description": "Image repository below `registry.domain`."
+                    "description": "Deprecated: use `image.repository`."
                 },
                 "pullPolicy": {
                     "type": "string"
+                },
+                "registry": {
+                    "type": "string",
+                    "description": "Image registry. Empty uses the deprecated `registry.domain`, else `gsoci.azurecr.io`."
+                },
+                "repository": {
+                    "type": "string",
+                    "description": "Image repository. Empty uses the deprecated `image.name`, else `giantswarm/toolchain-manager`."
                 },
                 "tag": {
                     "type": "string",
@@ -354,6 +415,22 @@
                                 }
                             }
                         },
+                        "auth": {
+                            "type": "object",
+                            "description": "How muster authenticates to this server. `forwardToken` makes muster forward the session's Dex ID token as every call's bearer, accepted through the OpenID Provider's trusted issuer entry. Leave it on: the server accepts only tokens of its trusted issuers. `requiredAudiences` are extra audiences muster requests at login, which that token then carries; the entry built from the deprecated `auth.dex.*` accepts them. Pinned to the App (`authorizationServer`), muster forwards the ID token in `X-Muster-Id-Token` instead.",
+                            "additionalProperties": false,
+                            "properties": {
+                                "forwardToken": {
+                                    "type": "boolean"
+                                },
+                                "requiredAudiences": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "string"
+                                    }
+                                }
+                            }
+                        },
                         "authorizationServer": {
                             "type": "object",
                             "description": "Pin the registration to the toolchain-manager's GitHub App instead of `github.grantApp`'s provider App (the shape before muster kept provider Apps): issuer (https://github.com/apps/<id>), expectedIssuer, authorizationEndpoint, tokenEndpoint and clientCredentialsSecretRef (name, namespace, clientIdKey, clientSecretKey) of muster's `auth.authorizationServer`, `grantScope: subject`. The bearer is then the person's App token, the Dex ID token arrives in `X-Muster-Id-Token`, and a person without the grant is answered with the App's sign-in link. Empty: provider Apps.",
@@ -381,7 +458,7 @@
                         },
                         "requiredAudiences": {
                             "type": "array",
-                            "description": "Audiences muster requests at login and forwards in the token."
+                            "description": "Deprecated: use `muster.mcpServer.auth.requiredAudiences`."
                         },
                         "timeout": {
                             "type": "integer",
@@ -395,6 +472,76 @@
                 }
             }
         },
+        "networkPolicy": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "allowKubeAPI": {
+                    "type": "boolean",
+                    "description": "Allow egress to the Kubernetes API server on 443 and 6443 (the source tools and the updates' ConfigMap)."
+                },
+                "egressCIDRs": {
+                    "type": "array",
+                    "description": "Extra egress CIDRs, such as the API server's addresses."
+                },
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Create a Kubernetes NetworkPolicy for the pod, restricting its ingress and egress. Off by default: on Cilium without `policy-cidr-match-mode: nodes`, an `ipBlock` never matches the API server on the control-plane nodes, so `allowKubeAPI` cannot reach it and the source tools and updates stop. Turn it on where the API server is outside the cluster or listed in `egressCIDRs`."
+                },
+                "gatewayPeers": {
+                    "type": "array",
+                    "description": "NetworkPolicy peers allowed to reach the MCP port. Pod selectors alone match the release namespace.",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "ipBlock": {
+                                "type": "object",
+                                "additionalProperties": true
+                            },
+                            "namespaceSelector": {
+                                "type": "object",
+                                "additionalProperties": true
+                            },
+                            "podSelector": {
+                                "type": "object",
+                                "additionalProperties": true
+                            }
+                        }
+                    }
+                },
+                "ingressNamespaces": {
+                    "type": "array",
+                    "description": "Additional namespaces allowed to reach the MCP port. Each allows all its pods (label kubernetes.io/metadata.name)."
+                },
+                "metricsNamespaces": {
+                    "type": "array",
+                    "description": "Additional namespaces allowed to scrape metrics. Each allows all its pods."
+                },
+                "metricsPeers": {
+                    "type": "array",
+                    "description": "NetworkPolicy peers allowed to scrape metrics.",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "ipBlock": {
+                                "type": "object",
+                                "additionalProperties": true
+                            },
+                            "namespaceSelector": {
+                                "type": "object",
+                                "additionalProperties": true
+                            },
+                            "podSelector": {
+                                "type": "object",
+                                "additionalProperties": true
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "oauth": {
             "type": "object",
             "additionalProperties": false,
@@ -403,11 +550,19 @@
                     "type": "object",
                     "additionalProperties": false,
                     "properties": {
+                        "enabled": {
+                            "description": "Always false: toolchain-manager runs no authorization server of its own (`OAUTH_ENABLE_AUTHORIZATION_SERVER=false`); the key keeps the values layout of the other MCP servers.",
+                            "const": false
+                        },
                         "issuer": {
                             "type": "string",
                             "description": "Base URL of this server, its resource identifier in the protected resource metadata (`OAUTH_ISSUER`; https). Empty: `https://<name>.<global.domain>`; with neither set, a trusted issuer fails the render."
                         }
                     }
+                },
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Authenticate every MCP call. Takes effect with a trusted issuer (`oauth.resourceServer.trustedIssuers` or the deprecated `auth.dex.*`); off, or without one, only the package and Dockerfile tools are served."
                 },
                 "requestStateSecret": {
                     "type": "object",
@@ -439,6 +594,10 @@
                         "requireResourceAccessTokens": {
                             "type": "boolean",
                             "description": "Accept only tokens whose audience names this server's resource (`OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS`), as MCP requires. Off while the platform forwards ID tokens (giantswarm/giantswarm#39102)."
+                        },
+                        "resource": {
+                            "type": "string",
+                            "description": "The main protected resource, by its full URL (`OAUTH_RESOURCE`). Empty uses the issuer."
                         },
                         "trustedIssuers": {
                             "type": "array",
@@ -523,6 +682,60 @@
                 }
             }
         },
+        "observability": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "metrics": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "Serve Prometheus metrics on `GET /metrics` of the `metrics` port: `mcp_server_operation_duration_seconds` per tool. Off, `OTEL_METRICS_EXPORTER=none`: nothing is served."
+                        },
+                        "port": {
+                            "type": "integer",
+                            "description": "Port of the metrics listener, apart from the MCP port so the OAuth guard never covers it."
+                        }
+                    }
+                },
+                "otel": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "endpoint": {
+                            "type": "string",
+                            "description": "OTLP endpoint traces are exported to, e.g. `http://otlp-gateway.kube-system.svc:4317`. Empty exports nothing; the W3C propagator still carries an inbound traceparent."
+                        },
+                        "headers": {
+                            "type": "string",
+                            "description": "OTEL_EXPORTER_OTLP_HEADERS, e.g. `X-Scope-OrgID=giantswarm` for a multi-tenant collector."
+                        },
+                        "protocol": {
+                            "type": "string",
+                            "description": "OTLP protocol.",
+                            "enum": [
+                                "grpc",
+                                "http/protobuf"
+                            ]
+                        },
+                        "resourceAttributes": {
+                            "type": "string",
+                            "description": "Appended to the downward-API k8s.namespace.name, k8s.pod.name and k8s.node.name in OTEL_RESOURCE_ATTRIBUTES, e.g. `deployment.environment=glean`."
+                        },
+                        "sampler": {
+                            "type": "string",
+                            "description": "OTEL_TRACES_SAMPLER. The parent-based samplers follow the caller's sampling decision."
+                        },
+                        "samplerArg": {
+                            "type": "string",
+                            "description": "OTEL_TRACES_SAMPLER_ARG: the ratio of root traces sampled."
+                        }
+                    }
+                }
+            }
+        },
         "owners": {
             "type": "object",
             "description": "The installation's owners, who approve a source a person adds once before its toolchains are offered: Dex groups and verified emails. Without any, an added source is never approved.",
@@ -568,7 +781,8 @@
             "additionalProperties": false,
             "properties": {
                 "domain": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "Deprecated: use `image.registry`."
                 }
             }
         },
@@ -632,6 +846,30 @@
             "properties": {
                 "port": {
                     "type": "integer"
+                }
+            }
+        },
+        "serviceMonitor": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Render a ServiceMonitor for the `metrics` port. Also needs `observability.metrics.enabled`."
+                },
+                "interval": {
+                    "type": "string",
+                    "description": "Scrape interval; empty uses the Prometheus Operator default."
+                },
+                "labels": {
+                    "type": "object",
+                    "description": "Labels on the ServiceMonitor, beside the chart's own. The Giant Swarm observability platform routes a scrape to a Mimir tenant by `observability.giantswarm.io/tenant`; a monitor without it writes to no tenant.",
+                    "additionalProperties": true,
+                    "properties": {
+                        "observability.giantswarm.io/tenant": {
+                            "type": "string"
+                        }
+                    }
                 }
             }
         },
