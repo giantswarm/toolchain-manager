@@ -352,10 +352,12 @@ resources:
   limits:
     memory: 256Mi
 
+# The image's own user, giantswarm (1000), which its /etc/passwd lists: a UID
+# without an entry has no user name for the process.
 podSecurityContext:
   runAsNonRoot: true
-  runAsUser: 65532
-  runAsGroup: 65532
+  runAsUser: 1000
+  runAsGroup: 1000
   seccompProfile:
     type: RuntimeDefault
 

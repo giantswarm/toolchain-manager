@@ -87,8 +87,8 @@ MCP server that manages toolchains for coding agents, their sources, package sea
 | resources.requests.memory | string | `"64Mi"` |  |
 | resources.limits.memory | string | `"256Mi"` |  |
 | podSecurityContext.runAsNonRoot | bool | `true` |  |
-| podSecurityContext.runAsUser | int | `65532` |  |
-| podSecurityContext.runAsGroup | int | `65532` |  |
+| podSecurityContext.runAsUser | int | `1000` |  |
+| podSecurityContext.runAsGroup | int | `1000` |  |
 | podSecurityContext.seccompProfile.type | string | `"RuntimeDefault"` |  |
 | securityContext.allowPrivilegeEscalation | bool | `false` |  |
 | securityContext.readOnlyRootFilesystem | bool | `true` |  |
