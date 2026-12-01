@@ -1,0 +1,356 @@
+# The values shared with the other MCP servers (model-manager's layout): the
+# image, muster's authentication, telemetry, the ServiceMonitor, the
+# HTTPRoute and the NetworkPolicy, each new name beside the deprecated one it
+# replaces.
+#
+# Run with: helm unittest helm/toolchain-manager
+suite: aligned values
+templates:
+  - templates/deployment.yaml
+  - templates/service.yaml
+  - templates/mcpserver.yaml
+  - templates/servicemonitor.yaml
+  - templates/httproute.yaml
+  - templates/networkpolicy.yaml
+  - templates/sources-configmap.yaml
+release:
+  name: toolchain-manager
+  namespace: agent-platform
+chart:
+  appVersion: 1.2.3
+tests:
+  - it: defaults the image to gsoci's giantswarm/toolchain-manager at the appVersion
+    template: templates/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: gsoci.azurecr.io/giantswarm/toolchain-manager:1.2.3
+
+  - it: takes the deprecated registry.domain and image.name
+    template: templates/deployment.yaml
+    set:
+      registry: {domain: mirror.example.com}
+      image: {name: team/toolchain-manager, tag: "9"}
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: mirror.example.com/team/toolchain-manager:9
+
+  - it: prefers image.registry and image.repository over the deprecated keys
+    template: templates/deployment.yaml
+    set:
+      registry: {domain: ignored.example.com}
+      image: {registry: registry.example.com, repository: own/toolchain-manager, name: ignored/name}
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry.example.com/own/toolchain-manager:1.2.3
+
+  - it: takes muster's audiences from muster.mcpServer.auth, else the deprecated key
+    template: templates/mcpserver.yaml
+    set:
+      global: {domain: example.com}
+      auth:
+        dex: {issuerURL: https://dex.example.com}
+        trustedAudiences: [platform]
+      muster:
+        mcpServer:
+          enabled: true
+          auth: {requiredAudiences: [dex-k8s-authenticator]}
+          requiredAudiences: [ignored]
+    asserts:
+      - equal:
+          path: spec.auth.requiredAudiences
+          value: [dex-k8s-authenticator]
+      - equal:
+          path: spec.auth.forwardToken
+          value: true
+
+  - it: trusts the deprecated muster.mcpServer.requiredAudiences in the Dex entry
+    template: templates/deployment.yaml
+    set:
+      global: {domain: example.com}
+      auth:
+        dex: {issuerURL: https://dex.example.com}
+        trustedAudiences: [platform]
+      muster:
+        mcpServer:
+          requiredAudiences: [dex-k8s-authenticator]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OAUTH_TRUSTED_ISSUERS
+            value: '[{"acceptedTypHeaders":["","JWT"],"allowPrivateIPJWKSHosts":["dex.example.com"],"audiences":["platform","dex-k8s-authenticator"],"issuer":"https://dex.example.com","jwksURI":"https://dex.example.com/keys","openIDProvider":true}]'
+
+  - it: renders forwardToken false when muster.mcpServer.auth.forwardToken is false
+    template: templates/mcpserver.yaml
+    set:
+      global: {domain: example.com}
+      auth:
+        dex: {issuerURL: https://dex.example.com}
+        trustedAudiences: [platform]
+      muster:
+        mcpServer:
+          enabled: true
+          auth: {forwardToken: false}
+    asserts:
+      - equal:
+          path: spec.auth.forwardToken
+          value: false
+
+  - it: authenticates nothing with oauth.enabled false
+    template: templates/deployment.yaml
+    set:
+      oauth: {enabled: false}
+      auth:
+        dex: {issuerURL: https://dex.example.com}
+        trustedAudiences: [platform]
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OAUTH_ISSUER
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --sources-file=/etc/toolchain-manager/sources/sources.yaml
+
+  - it: names the main protected resource with oauth.resourceServer.resource
+    template: templates/deployment.yaml
+    set:
+      global: {domain: example.com}
+      auth:
+        dex: {issuerURL: https://dex.example.com}
+        trustedAudiences: [platform]
+      oauth:
+        resourceServer: {resource: https://toolchain-manager.example.com/mcp}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OAUTH_RESOURCE
+            value: https://toolchain-manager.example.com/mcp
+
+  - it: serves Prometheus metrics on the metrics port by default and probes /readyz
+    asserts:
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_METRICS_EXPORTER
+            value: prometheus
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_EXPORTER_PROMETHEUS_PORT
+            value: "9464"
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            name: metrics
+            containerPort: 9464
+            protocol: TCP
+      - template: templates/deployment.yaml
+        equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /readyz
+      - template: templates/service.yaml
+        contains:
+          path: spec.ports
+          content:
+            port: 9464
+            targetPort: metrics
+            protocol: TCP
+            name: metrics
+
+  - it: exports no metrics with observability.metrics.enabled false
+    set:
+      observability:
+        metrics: {enabled: false}
+    asserts:
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_METRICS_EXPORTER
+            value: none
+      - template: templates/service.yaml
+        lengthEqual:
+          path: spec.ports
+          count: 1
+
+  - it: exports traces to observability.otel.endpoint
+    template: templates/deployment.yaml
+    set:
+      observability:
+        otel:
+          endpoint: http://otlp-gateway.kube-system.svc:4317
+          headers: X-Scope-OrgID=giantswarm
+          resourceAttributes: deployment.environment=gazelle
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_EXPORTER_OTLP_ENDPOINT
+            value: http://otlp-gateway.kube-system.svc:4317
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_EXPORTER_OTLP_HEADERS
+            value: X-Scope-OrgID=giantswarm
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_RESOURCE_ATTRIBUTES
+            value: k8s.namespace.name=$(POD_NAMESPACE),k8s.pod.name=$(K8S_POD_NAME),k8s.node.name=$(K8S_NODE_NAME),deployment.environment=gazelle
+
+  - it: labels the ServiceMonitor with the tenant
+    template: templates/servicemonitor.yaml
+    set:
+      serviceMonitor: {enabled: true, interval: 30s}
+    asserts:
+      - equal:
+          path: metadata.labels["observability.giantswarm.io/tenant"]
+          value: giantswarm
+      - equal:
+          path: spec.endpoints[0].port
+          value: metrics
+      - equal:
+          path: spec.endpoints[0].interval
+          value: 30s
+
+  - it: refuses a ServiceMonitor without a tenant
+    template: templates/servicemonitor.yaml
+    set:
+      serviceMonitor:
+        enabled: true
+        labels:
+          observability.giantswarm.io/tenant: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: observability.giantswarm.io/tenant
+
+  - it: renders no HTTPRoute, ServiceMonitor or NetworkPolicy by default
+    asserts:
+      - template: templates/httproute.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/servicemonitor.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/networkpolicy.yaml
+        hasDocuments:
+          count: 0
+
+  - it: routes the Service through the HTTPRoute
+    template: templates/httproute.yaml
+    set:
+      httpRoute:
+        enabled: true
+        parentRefs: [{name: gateway, namespace: envoy-gateway-system}]
+        hostnames: [toolchain-manager.example.com]
+    asserts:
+      - equal:
+          path: spec.rules[0].backendRefs[0]
+          value: {name: toolchain-manager, port: 8080}
+      - equal:
+          path: spec.hostnames
+          value: [toolchain-manager.example.com]
+
+  - it: refuses an HTTPRoute without parentRefs
+    template: templates/httproute.yaml
+    set:
+      httpRoute: {enabled: true}
+    asserts:
+      - failedTemplate:
+          errorPattern: httpRoute.parentRefs is required
+
+  - it: admits muster and the scraper and opens the manager's egress
+    template: templates/networkpolicy.yaml
+    set:
+      networkPolicy: {enabled: true, egressCIDRs: [10.0.0.0/16]}
+      global: {domain: example.com}
+      auth:
+        dex: {issuerURL: https://dex.example.com}
+        trustedAudiences: [platform]
+      klausGateway: {url: http://klaus-gateway.agent-platform.svc.cluster.local:8080}
+      observability:
+        otel: {endpoint: http://otlp-gateway.kube-system.svc:4317}
+    asserts:
+      - equal:
+          path: spec.ingress[0].ports
+          value: [{protocol: TCP, port: 8080}]
+      - contains:
+          path: spec.ingress[0].from
+          content:
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/name: muster
+      - equal:
+          path: spec.ingress[1].ports
+          value: [{protocol: TCP, port: 9464}]
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: agent-platform
+            ports:
+              - {protocol: TCP, port: 8090}
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: agent-platform
+            ports:
+              - {protocol: TCP, port: 8080}
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: kube-system
+            ports:
+              - {protocol: TCP, port: 4317}
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - ipBlock: {cidr: 0.0.0.0/0}
+            ports:
+              - {protocol: TCP, port: 443}
+              - {protocol: TCP, port: 6443}
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - ipBlock: {cidr: 10.0.0.0/16}
+
+  - it: reaches a GitHub Enterprise API on its own port
+    template: templates/networkpolicy.yaml
+    set:
+      networkPolicy: {enabled: true, allowKubeAPI: false}
+      github: {api: https://github.example.com:8443/api/v3}
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - ipBlock: {cidr: 0.0.0.0/0}
+            ports:
+              - {protocol: TCP, port: 8443}
+      - notContains:
+          path: spec.egress
+          content:
+            to:
+              - ipBlock: {cidr: 0.0.0.0/0}
+            ports:
+              - {protocol: TCP, port: 443}
+              - {protocol: TCP, port: 6443}

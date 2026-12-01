@@ -8,6 +8,8 @@ auth:
   dex:
     issuerURL: https://dex.example.com
   trustedAudiences: [muster]
+global:
+  domain: example.com
 owners:
   groups: [admins]
 muster:

@@ -5,52 +5,120 @@
 #
 #   https://docs.giantswarm.io/tutorials/fleet-management/app-platform/app-configuration/#basic-values-merging-example
 #
+global:
+  # -- The installation's base domain. With it, the server's https URL
+  # (`oauth.authorizationServer.issuer`) defaults to
+  # `https://<name>.<global.domain>`.
+  domain: ""
+
 image:
-  # -- Image repository below `registry.domain`.
-  name: "giantswarm/toolchain-manager"
+  # -- Image registry. Empty uses the deprecated `registry.domain`, else
+  # `gsoci.azurecr.io`.
+  registry: ""
+  # -- Image repository. Empty uses the deprecated `image.name`, else
+  # `giantswarm/toolchain-manager`.
+  repository: ""
   # -- Image tag; empty is the chart's appVersion.
   tag: ""
   pullPolicy: IfNotPresent
+  # -- Deprecated: use `image.repository`.
+  name: ""
 registry:
-  domain: gsoci.azurecr.io
+  # -- Deprecated: use `image.registry`.
+  domain: ""
 
 replicaCount: 1
 
 mcp:
   # -- Path of the MCP endpoint.
   path: /mcp
+  # -- Host header values the MCP endpoint is reached by beside its own
+  # (`MCP_ALLOWED_HOSTS`): a proxy in the same pod that keeps the public
+  # host. Also passed to mcp-go's DNS rebinding check.
+  allowedHosts: []  # @schema item: string
+  # -- Browser origins trusted for cross-origin requests to the MCP endpoint
+  # (`MCP_ALLOWED_ORIGINS`), each `https://host[:port]`: a web application on
+  # another origin.
+  allowedOrigins: []  # @schema item: string
 
 service:
   port: 8080
 
-# -- How every MCP call is authenticated: muster forwards the person's Dex ID
-# token as its bearer (the MCPServer's `auth.forwardToken`). With
-# `auth.dex.issuerURL` set, every call needs a valid token and the source
-# tools are served; empty serves the package and Dockerfile tools only, to
-# anyone who reaches the Service.
-auth:
-  dex:
-    # -- Dex issuer URL, as the tokens name it.
-    issuerURL: ""
-    # -- Where Dex's signing keys are fetched when the issuer's public name
-    # does not resolve in the cluster; empty: discovered from the issuer.
-    jwksURL: ""
-    # -- Secret (name, key) in the release namespace holding the PEM CA of a
-    # Dex with a private certificate; empty name trusts the system roots.
-    caSecret:
-      name: ""
-      key: ca.crt
-  # -- OAuth client ids whose Dex ID tokens are accepted: the platform client
-  # and the audiences muster requires.
-  trustedAudiences: []
+# How every MCP call is authenticated: muster forwards the person's Dex ID
+# token as its bearer (the MCPServer's `auth.forwardToken`), validated by
+# mcp-oauth as a resource server only. With a trusted issuer, every call needs
+# a valid token and the source tools are served; without one the package and
+# Dockerfile tools only are served, to anyone who reaches the Service.
+oauth:
+  # -- Authenticate every MCP call. Takes effect with a trusted issuer
+  # (`oauth.resourceServer.trustedIssuers` or the deprecated `auth.dex.*`);
+  # off, or without one, only the package and Dockerfile tools are served.
+  enabled: true
+  resourceServer:
+    # -- The main protected resource, by its full URL (`OAUTH_RESOURCE`).
+    # Empty uses the issuer.
+    resource: ""
+    # -- Issuers the protected resource metadata names as authorization
+    # servers (`OAUTH_AUTHORIZATION_SERVERS`); each must be a trusted issuer.
+    # Empty: the trusted issuers marked `openIDProvider`.
+    authorizationServers: []  # @schema item: string
+    # -- The issuers whose JWTs are accepted (`OAUTH_TRUSTED_ISSUERS`). A
+    # trust anchor: set it only from the release's own values or a
+    # GitOps-managed ConfigMap that only installation administrators write.
+    # Each entry: `issuer`, `jwksURI` and `audiences` (required),
+    # `subjectClaim` (`sub` or `email`), `acceptedTypHeaders`,
+    # `allowedClaims`, `allowPrivateIPJWKSHosts`, `openIDProvider` (true for
+    # the provider whose accepted bearers are used as ID tokens; the tools
+    # need one), and `certificateAuthority` with a `secretKeyRef` (`name`,
+    # `key`). Empty uses the deprecated `auth.dex.*` and
+    # `auth.trustedAudiences`.
+    trustedIssuers: []  # @schema item: object ; itemRequired: [issuer, jwksURI, audiences] ; itemProperties: {issuer: {type: string}, jwksURI: {type: string}, audiences: {type: array, minItems: 1, items: {type: string}}, subjectClaim: {type: string, enum: ['', sub, email]}, acceptedTypHeaders: {type: array, items: {type: string}}, allowedClaims: {type: object, additionalProperties: {type: string}}, allowPrivateIPJWKSHosts: {type: array, items: {type: string}}, openIDProvider: {type: boolean}, certificateAuthority: {type: object, additionalProperties: false, properties: {secretKeyRef: {type: object, additionalProperties: false, required: [name, key], properties: {name: {type: string}, key: {type: string}}}}}}
+    # -- Accept only tokens whose audience names this server's resource
+    # (`OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS`), as MCP requires. Off while the
+    # platform forwards ID tokens (giantswarm/giantswarm#39102).
+    requireResourceAccessTokens: false
+  authorizationServer:
+    # -- Always false: toolchain-manager runs no authorization server of its
+    # own (`OAUTH_ENABLE_AUTHORIZATION_SERVER=false`); the key keeps the
+    # values layout of the other MCP servers.
+    enabled: false  # @schema const: false
+    # -- Base URL of this server, its resource identifier in the protected
+    # resource metadata (`OAUTH_ISSUER`; https). Empty:
+    # `https://<name>.<global.domain>`; with neither set, a trusted issuer
+    # fails the render.
+    issuer: ""
   # -- Existing Secret in the release namespace with the 32-byte key (base64
   # or hex) that seals the requestState of a URL interaction relayed to the
   # tool's caller as URL mode elicitation, mounted as
   # `OAUTH_REQUEST_STATE_KEY_FILE`; `previousKey` names the Secret's key
   # holding the key before a rotation, mounted as
   # `OAUTH_REQUEST_STATE_PREVIOUS_KEY_FILE`. Each server has its own key.
-  # Empty name: no key, and a URL interaction is answered as a tool error
-  # naming its URL.
+  # Empty name uses the deprecated `auth.requestStateSecret`; with neither, a
+  # URL interaction is answered as a tool error naming its URL.
+  requestStateSecret:
+    name: ""
+    key: key
+    previousKey: ""
+
+# Deprecated: use `oauth`. Each key keeps working; the install notes name the
+# ones a release sets.
+auth:
+  dex:
+    # -- Deprecated: the `issuer` of an `oauth.resourceServer.trustedIssuers`
+    # entry with `openIDProvider: true`.
+    issuerURL: ""
+    # -- Deprecated: the `jwksURI` of an `oauth.resourceServer.trustedIssuers`
+    # entry. Empty: `<issuerURL>/keys`.
+    jwksURL: ""
+    # -- Deprecated: the `certificateAuthority.secretKeyRef` of an
+    # `oauth.resourceServer.trustedIssuers` entry.
+    caSecret:
+      name: ""
+      key: ca.crt
+  # -- Deprecated: the `audiences` of an `oauth.resourceServer.trustedIssuers`
+  # entry. Together with `muster.mcpServer.auth.requiredAudiences`.
+  trustedAudiences: []
+  # -- Deprecated: use `oauth.requestStateSecret`.
   requestStateSecret:
     name: ""
     key: key
@@ -117,7 +185,8 @@ muster:
   agentManagerToolsPrefix: x_agent-manager_
   mcpServer:
     # -- Register this server with muster: an `MCPServer` in the release
-    # namespace, its tools `x_<name>_<tool>`. Needs `auth.dex.issuerURL`.
+    # namespace, its tools `x_<name>_<tool>`. Needs a trusted issuer
+    # (`oauth.resourceServer.trustedIssuers`).
     enabled: false
     # -- MCPServer name, the tools' prefix.
     name: toolchain-manager
@@ -127,7 +196,18 @@ muster:
     description: "Toolchains for coding agents: sources, package search, binaries and the Dockerfile they are built from"
     # -- Tool call timeout in seconds; 0 keeps muster's default.
     timeout: 0
-    # -- Audiences muster requests at login and forwards in the token.
+    # -- How muster authenticates to this server. `forwardToken` makes muster
+    # forward the session's Dex ID token as every call's bearer, accepted
+    # through the OpenID Provider's trusted issuer entry. Leave it on: the
+    # server accepts only tokens of its trusted issuers. `requiredAudiences` are extra
+    # audiences muster requests at login, which that token then carries; the
+    # entry built from the deprecated `auth.dex.*` accepts them. Pinned to
+    # the App (`authorizationServer`), muster forwards the ID token in
+    # `X-Muster-Id-Token` instead.
+    auth:
+      forwardToken: true
+      requiredAudiences: []  # @schema item: string
+    # -- Deprecated: use `muster.mcpServer.auth.requiredAudiences`.
     requiredAudiences: []
     # -- Pin the registration to the toolchain-manager's GitHub App instead
     # of `github.grantApp`'s provider App (the shape before muster kept
@@ -172,6 +252,98 @@ muster:
         toolchain_build_status: Allow  # @schema enum: [Allow, Ask, Block]
         update_toolchain: Allow  # @schema enum: [Allow, Ask, Block]
         deprecate_toolchain: Allow  # @schema enum: [Allow, Ask, Block]
+
+observability:
+  otel:
+    # -- OTLP endpoint traces are exported to, e.g.
+    # `http://otlp-gateway.kube-system.svc:4317`. Empty exports nothing; the
+    # W3C propagator still carries an inbound traceparent.
+    endpoint: ""
+    # -- OTLP protocol.
+    protocol: grpc  # @schema enum: [grpc, http/protobuf]
+    # -- OTEL_EXPORTER_OTLP_HEADERS, e.g. `X-Scope-OrgID=giantswarm` for a
+    # multi-tenant collector.
+    headers: ""
+    # -- Appended to the downward-API k8s.namespace.name, k8s.pod.name and
+    # k8s.node.name in OTEL_RESOURCE_ATTRIBUTES, e.g.
+    # `deployment.environment=glean`.
+    resourceAttributes: ""
+    # -- OTEL_TRACES_SAMPLER. The parent-based samplers follow the caller's
+    # sampling decision.
+    sampler: parentbased_traceidratio
+    # -- OTEL_TRACES_SAMPLER_ARG: the ratio of root traces sampled.
+    samplerArg: "0.1"
+  metrics:
+    # -- Serve Prometheus metrics on `GET /metrics` of the `metrics` port:
+    # `mcp_server_operation_duration_seconds` per tool. Off,
+    # `OTEL_METRICS_EXPORTER=none`: nothing is served.
+    enabled: true
+    # -- Port of the metrics listener, apart from the MCP port so the OAuth
+    # guard never covers it.
+    port: 9464
+
+serviceMonitor:
+  # -- Render a ServiceMonitor for the `metrics` port. Also needs
+  # `observability.metrics.enabled`.
+  enabled: false
+  # -- Scrape interval; empty uses the Prometheus Operator default.
+  interval: ""
+  # -- Labels on the ServiceMonitor, beside the chart's own. The Giant Swarm
+  # observability platform routes a scrape to a Mimir tenant by
+  # `observability.giantswarm.io/tenant`; a monitor without it writes to no
+  # tenant.
+  labels:  # @schema additionalProperties: true
+    observability.giantswarm.io/tenant: giantswarm
+
+httpRoute:
+  # -- Expose the service through a Gateway API HTTPRoute.
+  enabled: false
+  # -- parentRefs of the HTTPRoute (required when enabled).
+  parentRefs: []  # @schema item: object ; itemProperties: {name: {type: string}, namespace: {type: string}, sectionName: {type: string}, kind: {type: string}, group: {type: string}, port: {type: integer}}
+  # -- Hostnames matched by the route.
+  hostnames: []
+  # -- Annotations on the HTTPRoute.
+  annotations: {}  # @schema additionalProperties: true
+  # -- Labels on the HTTPRoute.
+  labels: {}  # @schema additionalProperties: true
+
+networkPolicy:
+  # -- Create a Kubernetes NetworkPolicy for the pod, restricting its ingress
+  # and egress. Off by default: on Cilium without
+  # `policy-cidr-match-mode: nodes`, an `ipBlock` never matches the API
+  # server on the control-plane nodes, so `allowKubeAPI` cannot reach it and
+  # the source tools and updates stop. Turn it on where the API server is
+  # outside the cluster or listed in `egressCIDRs`.
+  enabled: false
+  # -- NetworkPolicy peers allowed to reach the MCP port. Pod selectors alone
+  # match the release namespace.
+  gatewayPeers:  # @schema item: object ; itemProperties: {podSelector: {type: object, additionalProperties: true}, namespaceSelector: {type: object, additionalProperties: true}, ipBlock: {type: object, additionalProperties: true}}
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: muster
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: agentgateway
+  # -- Additional namespaces allowed to reach the MCP port. Each allows all
+  # its pods (label kubernetes.io/metadata.name).
+  ingressNamespaces: []
+  # -- Extra egress CIDRs, such as the API server's addresses.
+  egressCIDRs: []
+  # -- Allow egress to the Kubernetes API server on 443 and 6443 (the source
+  # tools and the updates' ConfigMap).
+  allowKubeAPI: true
+  # -- NetworkPolicy peers allowed to scrape metrics.
+  metricsPeers:  # @schema item: object ; itemProperties: {podSelector: {type: object, additionalProperties: true}, namespaceSelector: {type: object, additionalProperties: true}, ipBlock: {type: object, additionalProperties: true}}
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: alloy
+          app.kubernetes.io/instance: alloy-metrics
+  # -- Additional namespaces allowed to scrape metrics. Each allows all its
+  # pods.
+  metricsNamespaces: []
 
 resources:
   requests:

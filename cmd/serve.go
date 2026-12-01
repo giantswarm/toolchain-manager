@@ -13,6 +13,8 @@ import (
 
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-oauth/requeststate"
+	"github.com/giantswarm/mcp-toolkit/health"
+	"github.com/giantswarm/mcp-toolkit/httpx"
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/spf13/cobra"
@@ -79,10 +81,10 @@ func newServeCommand() *cobra.Command {
 	c.Flags().StringVar(&o.alpineMirror, "alpine-mirror", "https://dl-cdn.alpinelinux.org/alpine", "Alpine mirror the package indexes are read from")
 	c.Flags().StringVar(&o.githubAPI, "github-api", "https://api.github.com", "GitHub API the release binaries are resolved through; GITHUB_TOKEN authenticates, when set")
 	c.Flags().StringVar(&o.mountRoot, "mount-root", toolchain.DefaultMountRoot, "directory a Session mounts its toolchains under, each at <mount-root>/<name>")
-	c.Flags().StringVar(&o.dexIssuer, "dex-issuer-url", os.Getenv("DEX_ISSUER_URL"), "Dex issuer whose ID tokens muster forwards as every call's bearer; set, every call is authenticated and the source tools are served (DEX_ISSUER_URL)")
-	c.Flags().StringVar(&o.dexJWKSURL, "dex-jwks-url", "", "where Dex's signing keys are fetched when the issuer's public name does not resolve in the cluster; default: discovered from the issuer")
-	c.Flags().StringVar(&o.dexCAFile, "dex-ca-file", "", "PEM CA bundle of a Dex with a private certificate")
-	c.Flags().StringSliceVar(&o.trustedAudiences, "trusted-audiences", nil, "OAuth client ids whose Dex ID tokens are accepted: the platform client and the audiences muster requires")
+	c.Flags().StringVar(&o.dexIssuer, "dex-issuer-url", os.Getenv("DEX_ISSUER_URL"), "Deprecated: list Dex in OAUTH_TRUSTED_ISSUERS. Dex issuer whose ID tokens muster forwards as every call's bearer (DEX_ISSUER_URL)")
+	c.Flags().StringVar(&o.dexJWKSURL, "dex-jwks-url", "", "Deprecated: the jwksURI of the OAUTH_TRUSTED_ISSUERS entry. Where Dex's signing keys are fetched; default: <issuer>/keys")
+	c.Flags().StringVar(&o.dexCAFile, "dex-ca-file", "", "Deprecated: the caFile of the OAUTH_TRUSTED_ISSUERS entry. PEM CA bundle of a Dex with a private certificate")
+	c.Flags().StringSliceVar(&o.trustedAudiences, "trusted-audiences", nil, "Deprecated: the audiences of the OAUTH_TRUSTED_ISSUERS entry. OAuth client ids whose Dex ID tokens are accepted")
 	c.Flags().StringVar(&o.namespace, "namespace", os.Getenv("POD_NAMESPACE"), "namespace of the added sources (ToolchainSources), the manager's own (POD_NAMESPACE)")
 	c.Flags().StringVar(&o.sourcesFile, "sources-file", "", "YAML file of the sources the installation's configuration names: {sources: [{repository, registry, slackChannel}]}")
 	c.Flags().StringSliceVar(&o.ownerGroups, "owner-groups", nil, "Dex groups of the installation's owners, who approve a new source")
@@ -103,6 +105,12 @@ func serve(ctx context.Context, o serveOptions) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	flushTelemetry, err := initTelemetry(ctx)
+	if err != nil {
+		return err
+	}
+	defer flushTelemetry()
+
 	client := &http.Client{Timeout: 2 * time.Minute}
 	pkgSources, err := packages.NewRegistry(alpine.New(alpine.Config{Fetcher: alpine.HTTPFetcher{Mirror: o.alpineMirror, Client: client}}))
 	if err != nil {
@@ -115,8 +123,12 @@ func serve(ctx context.Context, o serveOptions) error {
 		DefaultSource: alpine.Name,
 	}
 
+	settings, authenticated, err := loadOAuthSettings(&o, slog.Default())
+	if err != nil {
+		return err
+	}
 	var guard *server.Guard
-	if o.dexIssuer != "" {
+	if authenticated {
 		gh := &github.Client{API: o.githubAPI, HTTP: binaries.PublicClient(20 * time.Second)}
 		kube, err := o.kube()
 		if err != nil {
@@ -145,24 +157,38 @@ func serve(ctx context.Context, o serveOptions) error {
 				slog.Info("OAUTH_REQUEST_STATE_KEY is not set: URL interactions requested by muster are answered as tool errors naming their URL, not relayed as URL elicitation")
 			}
 		}
-		if guard, err = server.NewGuard(ctx, server.AuthConfig{
-			Issuer: o.dexIssuer, JWKSURL: o.dexJWKSURL, CAFile: o.dexCAFile, Audiences: o.trustedAudiences, GrantApp: o.grantApp, Pinned: o.grantPinned, GitHub: gh,
+		if guard, err = server.NewGuard(server.AuthConfig{
+			Settings: settings, MCPPath: o.mcpPath, GrantApp: o.grantApp, Pinned: o.grantPinned, GitHub: gh,
 		}, slog.Default()); err != nil {
 			return err
 		}
 	}
-	var mcpHandler http.Handler = mcpserver.NewStreamableHTTPServer(api.NewMCPServer(svc, version), mcpserver.WithEndpointPath(o.mcpPath))
+	origins := httpx.OriginPolicyFromEnv()
+	var mcpHandler http.Handler = mcpserver.NewStreamableHTTPServer(api.NewMCPServer(svc, version, toolMetrics()),
+		mcpserver.WithEndpointPath(o.mcpPath),
+		mcpserver.WithStateLess(true),
+		mcpserver.WithAllowedHosts(origins.AllowedHosts...),
+	)
 	if guard != nil {
 		mcpHandler = guard.Protect(mcpHandler)
 	}
+	mcpHandler, err = httpx.ProtectOriginWith(mcpHandler, origins)
+	if err != nil {
+		return fmt.Errorf("%s / %s: %w", httpx.EnvAllowedHosts, httpx.EnvAllowedOrigins, err)
+	}
 
 	mux := http.NewServeMux()
+	if guard != nil {
+		guard.RegisterRoutes(mux)
+	}
 	mux.Handle(o.mcpPath, http.MaxBytesHandler(mcpHandler, 1<<20))
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprintln(w, "ok") })
-	srv := &http.Server{Addr: o.listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	probes := health.New()
+	probes.Mount(mux)
+	srv := &http.Server{Addr: o.listen, Handler: traced(mux), ReadHeaderTimeout: 10 * time.Second}
 
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
+	probes.SetReady(true)
 	slog.Info("serving", "listen", o.listen, "mcp", o.mcpPath, "version", version, "sources", svc.ToolchainSources != nil, "toolchains", svc.Toolchains != nil, "deprecation", svc.Toolchains != nil && svc.Toolchains.Users != nil,
 		"updates", svc.Toolchains != nil && svc.Toolchains.Updater != nil, "slack", o.gatewayURL != "")
 	select {
@@ -170,12 +196,13 @@ func serve(ctx context.Context, o serveOptions) error {
 		return err
 	case <-ctx.Done():
 	}
+	probes.SetReady(false)
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdown); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
-	return nil
+	return guard.Shutdown(shutdown)
 }
 
 // sources builds the source keeper: the configured sources, the owners and

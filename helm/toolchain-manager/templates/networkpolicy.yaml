@@ -1,0 +1,120 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+{{- $auth := eq (include "toolchain-manager.auth" .) "true" }}
+{{- /*
+The in-cluster Services and non-443 endpoints the manager calls, as
+"<namespace>:<port>" (toolchain-manager.urlTarget): muster (deprecate_toolchain),
+klaus-gateway (the outdated notices), the GitHub API, each trusted issuer's
+JWKS and the OTLP collector. Public HTTPS (GitHub, Dex, the Alpine mirror,
+the OCI registries) is the 443 rule below.
+*/}}
+{{- $targets := list }}
+{{- if $auth }}
+{{- if and .Values.muster.mcpUrl .Values.muster.agentManagerToolsPrefix }}
+{{- $targets = append $targets (include "toolchain-manager.urlTarget" .Values.muster.mcpUrl) }}
+{{- end }}
+{{- with .Values.klausGateway.url }}
+{{- $targets = append $targets (include "toolchain-manager.urlTarget" .) }}
+{{- end }}
+{{- range (include "toolchain-manager.oauth" . | fromJson).trustedIssuers }}
+{{- $targets = append $targets (include "toolchain-manager.urlTarget" .jwksURI) }}
+{{- end }}
+{{- end }}
+{{- $targets = append $targets (include "toolchain-manager.urlTarget" .Values.github.api) }}
+{{- with include "toolchain-manager.otlpTarget" . }}
+{{- $targets = append $targets . }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "labels.common" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "labels.selector" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    {{- if or $np.gatewayPeers $np.ingressNamespaces }}
+    - from:
+        {{- with $np.gatewayPeers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- range $np.ingressNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 8080
+    {{- end }}
+    {{- if and .Values.observability.metrics.enabled (or $np.metricsPeers $np.metricsNamespaces) }}
+    - from:
+        {{- with $np.metricsPeers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- range $np.metricsNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.observability.metrics.port }}
+    {{- end }}
+  egress:
+    # DNS
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Public HTTPS: GitHub, Dex, the Alpine mirror and the OCI registries.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 443
+    {{- if $np.allowKubeAPI }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 6443
+    {{- end }}
+    {{- range $target := $targets | uniq }}
+    {{- $parts := splitList ":" $target }}
+    {{- if ne $target ":443" }}
+    - to:
+        {{- with first $parts }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- else }}
+        - ipBlock:
+            cidr: 0.0.0.0/0
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ last $parts | int }}
+    {{- end }}
+    {{- end }}
+    {{- range $np.egressCIDRs }}
+    - to:
+        - ipBlock:
+            cidr: {{ . }}
+    {{- end }}
+{{- end }}

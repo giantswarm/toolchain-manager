@@ -1,0 +1,69 @@
+package cmd
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/stretchr/testify/require"
+)
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := listener.Addr().(*net.TCPAddr).Port
+	require.NoError(t, listener.Close())
+	return port
+}
+
+func TestToolDurationsServedOnMetricsPort(t *testing.T) {
+	port := freePort(t)
+	t.Setenv("OTEL_METRICS_EXPORTER", "prometheus")
+	t.Setenv("OTEL_EXPORTER_PROMETHEUS_HOST", "127.0.0.1")
+	t.Setenv("OTEL_EXPORTER_PROMETHEUS_PORT", strconv.Itoa(port))
+	t.Setenv("OTEL_TRACES_EXPORTER", "none")
+
+	flushTelemetry, err := initTelemetry(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(flushTelemetry)
+
+	server := mcpserver.NewMCPServer("toolchain-manager", "test", toolMetrics())
+	server.AddTool(mcp.NewTool("list_sources"), func(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return mcp.NewToolResultText("ok"), nil
+	})
+	mcpClient, err := client.NewInProcessClient(server)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mcpClient.Close() })
+	_, err = mcpClient.Initialize(t.Context(), mcp.InitializeRequest{})
+	require.NoError(t, err)
+	request := mcp.CallToolRequest{}
+	request.Params.Name = "list_sources"
+	result, err := mcpClient.CallTool(t.Context(), request)
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+
+	var body string
+	require.Eventually(t, func() bool {
+		response, err := http.Get("http://127.0.0.1:" + strconv.Itoa(port) + "/metrics")
+		if err != nil {
+			return false
+		}
+		defer func() { _ = response.Body.Close() }()
+		raw, err := io.ReadAll(response.Body)
+		if err != nil {
+			return false
+		}
+		body = string(raw)
+		return response.StatusCode == http.StatusOK
+	}, 5*time.Second, 50*time.Millisecond)
+	require.Contains(t, body, "mcp_server_operation_duration_seconds")
+	require.Contains(t, body, `gen_ai_tool_name="list_sources"`)
+}
