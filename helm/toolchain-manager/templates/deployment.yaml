@@ -1,3 +1,4 @@
+{{- $oauth := include "toolchain-manager.oauth" . | fromJson }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -33,14 +34,6 @@ spec:
             - --mcp-path={{ .Values.mcp.path }}
             - --github-api={{ .Values.github.api }}
             {{- if eq (include "toolchain-manager.auth" .) "true" }}
-            - --dex-issuer-url={{ .Values.auth.dex.issuerURL }}
-            {{- with .Values.auth.dex.jwksURL }}
-            - --dex-jwks-url={{ . }}
-            {{- end }}
-            {{- if .Values.auth.dex.caSecret.name }}
-            - --dex-ca-file=/etc/toolchain-manager/dex-ca/{{ .Values.auth.dex.caSecret.key }}
-            {{- end }}
-            - --trusted-audiences={{ include "toolchain-manager.audiences" . }}
             - --sources-file=/etc/toolchain-manager/sources/sources.yaml
             {{- with .Values.owners.groups }}
             - --owner-groups={{ join "," . }}
@@ -70,8 +63,32 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            {{- with .Values.mcp.allowedHosts }}
+            - name: MCP_ALLOWED_HOSTS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with .Values.mcp.allowedOrigins }}
+            - name: MCP_ALLOWED_ORIGINS
+              value: {{ join "," . | quote }}
+            {{- end }}
             {{- if eq (include "toolchain-manager.auth" .) "true" }}
-            {{- with .Values.auth.requestStateSecret }}
+            - name: OAUTH_ENABLE_AUTHORIZATION_SERVER
+              value: "false"
+            - name: OAUTH_ISSUER
+              value: {{ $oauth.issuer | quote }}
+            {{- if $oauth.insecure }}
+            - name: OAUTH_ALLOW_INSECURE_HTTP
+              value: "true"
+            {{- end }}
+            - name: OAUTH_AUTHORIZATION_SERVERS
+              value: {{ join "," $oauth.authorizationServers | quote }}
+            - name: OAUTH_TRUSTED_ISSUERS
+              value: {{ toJson $oauth.trustedIssuers | quote }}
+            {{- if .Values.oauth.resourceServer.requireResourceAccessTokens }}
+            - name: OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS
+              value: "true"
+            {{- end }}
+            {{- with $oauth.requestState }}
             {{- if .name }}
             - name: OAUTH_REQUEST_STATE_KEY_FILE
               value: /etc/toolchain-manager/request-state/{{ .key }}
@@ -103,12 +120,12 @@ spec:
             - name: sources
               mountPath: /etc/toolchain-manager/sources
               readOnly: true
-            {{- if .Values.auth.dex.caSecret.name }}
-            - name: dex-ca
-              mountPath: /etc/toolchain-manager/dex-ca
+            {{- range $oauth.mounts }}
+            - name: {{ .volume }}
+              mountPath: {{ .dir }}
               readOnly: true
             {{- end }}
-            {{- if .Values.auth.requestStateSecret.name }}
+            {{- if $oauth.requestState.name }}
             - name: request-state
               mountPath: /etc/toolchain-manager/request-state
               readOnly: true
@@ -124,12 +141,12 @@ spec:
         - name: sources
           configMap:
             name: {{ include "name" . }}-sources
-        {{- with .Values.auth.dex.caSecret.name }}
-        - name: dex-ca
+        {{- range $oauth.mounts }}
+        - name: {{ .volume }}
           secret:
-            secretName: {{ . }}
+            secretName: {{ .secret }}
         {{- end }}
-        {{- with .Values.auth.requestStateSecret }}
+        {{- with $oauth.requestState }}
         {{- if .name }}
         - name: request-state
           secret:

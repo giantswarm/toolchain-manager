@@ -83,7 +83,7 @@ func NewGuard(cfg AuthConfig, log *slog.Logger) (*Guard, error) {
 	if err != nil {
 		return nil, fmt.Errorf("auth: %w", err)
 	}
-	log.Info("callers authenticated by their forwarded Dex ID token", "issuer", settings.Server.Issuer,
+	log.Info("callers authenticated by their forwarded Dex ID token", "resource", settings.Server.Issuer,
 		"trustedIssuers", len(settings.TrustedIssuers), "pinned", cfg.Pinned, "grantApp", cfg.GrantApp)
 	return &Guard{handler: runtime.Handler, cleanup: cleanup, cfg: cfg, log: log, cache: map[[sha256.Size]byte]time.Time{}}, nil
 }

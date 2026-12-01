@@ -1,6 +1,6 @@
 {{- if .Values.muster.mcpServer.enabled }}
 {{- if ne (include "toolchain-manager.auth" .) "true" }}
-{{- fail "muster.mcpServer.enabled registers a server that acts for the person muster forwards: set auth.dex.issuerURL" }}
+{{- fail "muster.mcpServer.enabled registers a server that acts for the person muster forwards: set oauth.resourceServer.trustedIssuers" }}
 {{- end }}
 {{- /*
 Registers this server with muster; its tools appear as x_<name>_<tool>.

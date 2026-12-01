@@ -1,0 +1,17 @@
+# The authenticated shape on the oauth.* layout: the same Deployment as
+# ci-values.yaml renders from the deprecated auth.* keys.
+# These values are only used by CI; they are never installed.
+oauth:
+  resourceServer:
+    trustedIssuers:
+      - issuer: https://dex.example.com
+        jwksURI: https://dex.example.com/keys
+        audiences: [muster]
+        acceptedTypHeaders: ["", JWT]
+        allowPrivateIPJWKSHosts: [dex.example.com]
+        openIDProvider: true
+owners:
+  groups: [admins]
+muster:
+  mcpServer:
+    enabled: true

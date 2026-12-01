@@ -39,10 +39,75 @@ app.kubernetes.io/instance: {{ .Release.Name | quote }}
 
 {{/*
 "true" when every MCP call is authenticated by the person's Dex ID token and
-the source tools are served.
+the source tools are served: a trusted issuer is configured.
 */}}
 {{- define "toolchain-manager.auth" -}}
-{{- if .Values.auth.dex.issuerURL }}true{{ else }}false{{ end -}}
+{{- if (include "toolchain-manager.oauth" . | fromJson).trustedIssuers }}true{{ else }}false{{ end -}}
+{{- end -}}
+
+{{/*
+The OAuth settings the Deployment renders, as JSON. Each comes from the
+oauth.* layout, else from the deprecated auth.* key it replaces:
+  trustedIssuers        oauth.resourceServer.trustedIssuers, else one entry
+                        for auth.dex.issuerURL marked openIDProvider, with
+                        auth.dex.jwksURL (else <issuer>/keys),
+                        auth.dex.caSecret and the audiences
+  authorizationServers  oauth.resourceServer.authorizationServers, else the
+                        openIDProvider issuers
+  issuer                oauth.authorizationServer.issuer, else the Service URL
+  requestState          oauth.requestStateSecret, else auth.requestStateSecret
+mounts lists the CA Secrets to mount, each {volume, dir, secret, key}.
+*/}}
+{{- define "toolchain-manager.oauth" -}}
+{{- $o := .Values.oauth -}}
+{{- $rs := $o.resourceServer -}}
+{{- $r := dict "mounts" list -}}
+{{- $issuers := list -}}
+{{- range $i, $entry := $rs.trustedIssuers -}}
+{{- $out := omit $entry "certificateAuthority" -}}
+{{- with $entry.certificateAuthority -}}
+{{- $ca := dict "volume" (printf "trusted-issuer-ca-%d" $i) "dir" (printf "/etc/toolchain-manager/trusted-issuer-ca/%d" $i) -}}
+{{- $_ := set $ca "secret" (required (printf "oauth.resourceServer.trustedIssuers[%d].certificateAuthority.secretKeyRef.name is required" $i) (dig "secretKeyRef" "name" "" .)) -}}
+{{- $_ = set $ca "key" (dig "secretKeyRef" "key" "" . | default "ca.crt") -}}
+{{- $_ = set $out "caFile" (printf "%s/%s" $ca.dir $ca.key) -}}
+{{- $_ = set $r "mounts" (append $r.mounts $ca) -}}
+{{- end -}}
+{{- $issuers = append $issuers $out -}}
+{{- end -}}
+{{- $dex := .Values.auth.dex -}}
+{{- if and (not $issuers) $dex.issuerURL -}}
+{{- $issuer := trimSuffix "/" $dex.issuerURL -}}
+{{- $jwks := $dex.jwksURL | default (printf "%s/keys" $issuer) -}}
+{{- $hosts := list -}}
+{{- range list $issuer $jwks -}}
+{{- $host := (urlParse .).hostname -}}
+{{- if and $host (not (regexMatch "^[0-9.:]+$" $host)) (not (has $host $hosts)) }}{{ $hosts = append $hosts $host }}{{ end -}}
+{{- end -}}
+{{- $entry := dict "issuer" $issuer "jwksURI" $jwks "audiences" (include "toolchain-manager.audiences" . | splitList ",") "acceptedTypHeaders" (list "" "JWT") "allowPrivateIPJWKSHosts" $hosts "openIDProvider" true -}}
+{{- with $dex.caSecret.name -}}
+{{- $ca := dict "volume" "dex-ca" "dir" "/etc/toolchain-manager/dex-ca" "secret" . "key" ($dex.caSecret.key | default "ca.crt") -}}
+{{- $_ := set $entry "caFile" (printf "%s/%s" $ca.dir $ca.key) -}}
+{{- $_ = set $r "mounts" (append $r.mounts $ca) -}}
+{{- end -}}
+{{- $issuers = list $entry -}}
+{{- end -}}
+{{- $_ := set $r "trustedIssuers" $issuers -}}
+{{- if $issuers -}}
+{{- $servers := $rs.authorizationServers -}}
+{{- if not $servers -}}
+{{- range $issuers }}{{ if .openIDProvider }}{{ $servers = append $servers .issuer }}{{ end }}{{ end -}}
+{{- end -}}
+{{- if not $servers -}}
+{{- fail "oauth.resourceServer.authorizationServers names no issuer and no trusted issuer is marked openIDProvider: MCP clients discover the authorization server from the protected resource metadata (RFC 9728)" -}}
+{{- end -}}
+{{- $_ = set $r "authorizationServers" $servers -}}
+{{- $issuer := $o.authorizationServer.issuer | default (printf "http://%s.%s.svc.cluster.local:%v" (include "name" .) .Release.Namespace .Values.service.port) -}}
+{{- $_ = set $r "issuer" $issuer -}}
+{{- $host := (urlParse $issuer).hostname -}}
+{{- $_ = set $r "insecure" (and (hasPrefix "http://" $issuer) (not (has $host (list "localhost" "127.0.0.1" "::1")))) -}}
+{{- end -}}
+{{- $_ = set $r "requestState" (ternary $o.requestStateSecret .Values.auth.requestStateSecret (ne $o.requestStateSecret.name "")) -}}
+{{- toJson $r -}}
 {{- end -}}
 
 {{/*
