@@ -202,10 +202,12 @@ func TestGuardProtectedResourceMetadata(t *testing.T) {
 		mux.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
 		require.Equal(t, http.StatusOK, w.Code, path)
 		var metadata struct {
-			Resource string `json:"resource"`
+			Resource             string   `json:"resource"`
+			AuthorizationServers []string `json:"authorization_servers"`
 		}
 		require.NoError(t, json.NewDecoder(w.Body).Decode(&metadata))
 		require.Equal(t, testResource, metadata.Resource)
+		require.Equal(t, []string{testDexIssuer}, metadata.AuthorizationServers, path)
 	}
 	for _, path := range []string{"/oauth/authorize", "/oauth/token", "/.well-known/oauth-authorization-server"} {
 		w := httptest.NewRecorder()
