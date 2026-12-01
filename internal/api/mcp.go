@@ -46,7 +46,7 @@ func userOf(ctx context.Context) (*providers.UserInfo, bool) {
 }
 
 // NewMCPServer builds the MCP server of the service's tools.
-func NewMCPServer(svc *Service, version string) *mcpserver.MCPServer {
+func NewMCPServer(svc *Service, version string, extra ...mcpserver.ServerOption) *mcpserver.MCPServer {
 	instr := instructions
 	if svc.ToolchainSources != nil {
 		instr += sourcesInstructions
@@ -66,6 +66,7 @@ func NewMCPServer(svc *Service, version string) *mcpserver.MCPServer {
 		brandmcpgo.WithGiantSwarmIcon(),
 	}
 	opts = append(opts, mcpserver.WithToolHandlerMiddleware(relayURLElicitations(svc.URLElicitations)))
+	opts = append(opts, extra...)
 	s := mcpserver.NewMCPServer("toolchain-manager", version, opts...)
 	t := &tools{svc: svc}
 

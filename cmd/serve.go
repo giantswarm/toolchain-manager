@@ -13,6 +13,7 @@ import (
 
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-oauth/requeststate"
+	"github.com/giantswarm/mcp-toolkit/health"
 	"github.com/giantswarm/mcp-toolkit/httpx"
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -104,6 +105,12 @@ func serve(ctx context.Context, o serveOptions) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	flushTelemetry, err := initTelemetry(ctx)
+	if err != nil {
+		return err
+	}
+	defer flushTelemetry()
+
 	client := &http.Client{Timeout: 2 * time.Minute}
 	pkgSources, err := packages.NewRegistry(alpine.New(alpine.Config{Fetcher: alpine.HTTPFetcher{Mirror: o.alpineMirror, Client: client}}))
 	if err != nil {
@@ -157,7 +164,7 @@ func serve(ctx context.Context, o serveOptions) error {
 		}
 	}
 	origins := httpx.OriginPolicyFromEnv()
-	var mcpHandler http.Handler = mcpserver.NewStreamableHTTPServer(api.NewMCPServer(svc, version),
+	var mcpHandler http.Handler = mcpserver.NewStreamableHTTPServer(api.NewMCPServer(svc, version, toolMetrics()),
 		mcpserver.WithEndpointPath(o.mcpPath),
 		mcpserver.WithStateLess(true),
 		mcpserver.WithAllowedHosts(origins.AllowedHosts...),
@@ -175,11 +182,13 @@ func serve(ctx context.Context, o serveOptions) error {
 		guard.RegisterRoutes(mux)
 	}
 	mux.Handle(o.mcpPath, http.MaxBytesHandler(mcpHandler, 1<<20))
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprintln(w, "ok") })
-	srv := &http.Server{Addr: o.listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	probes := health.New()
+	probes.Mount(mux)
+	srv := &http.Server{Addr: o.listen, Handler: traced(mux), ReadHeaderTimeout: 10 * time.Second}
 
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
+	probes.SetReady(true)
 	slog.Info("serving", "listen", o.listen, "mcp", o.mcpPath, "version", version, "sources", svc.ToolchainSources != nil, "toolchains", svc.Toolchains != nil, "deprecation", svc.Toolchains != nil && svc.Toolchains.Users != nil,
 		"updates", svc.Toolchains != nil && svc.Toolchains.Updater != nil, "slack", o.gatewayURL != "")
 	select {
@@ -187,6 +196,7 @@ func serve(ctx context.Context, o serveOptions) error {
 		return err
 	case <-ctx.Done():
 	}
+	probes.SetReady(false)
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdown); err != nil && !errors.Is(err, http.ErrServerClosed) {
