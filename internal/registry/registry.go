@@ -11,13 +11,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strings"
-	"syscall"
+	"sync"
 	"time"
+
+	"github.com/giantswarm/mcp-oauth/outbound"
 )
 
 // ErrUnknown is a registry that does not answer an anonymous pull.
@@ -87,7 +87,7 @@ func (c *Client) head(ctx context.Context, u, token string) (*http.Response, err
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := c.client().Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +115,7 @@ func (c *Client) token(ctx context.Context, challenge string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	resp, err := c.client().Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return "", err
 	}
@@ -166,60 +166,26 @@ func bearer(challenge string) (map[string]string, bool) {
 	return params, true
 }
 
-func (c *Client) client() *http.Client {
+func (c *Client) do(req *http.Request) (*http.Response, error) {
 	if c.HTTP != nil {
-		return c.HTTP
+		return c.HTTP.Do(req)
 	}
-	return publicClient
+	client, err := publicClient()
+	if err != nil {
+		return nil, err
+	}
+	return client.Do(req)
 }
 
 // publicClient reaches public addresses only and follows no redirect.
-var publicClient = &http.Client{
-	Timeout: 10 * time.Second,
-	Transport: &http.Transport{
-		DialContext: (&net.Dialer{
-			Timeout: 5 * time.Second,
-			Control: func(_, address string, _ syscall.RawConn) error {
-				host, _, err := net.SplitHostPort(address)
-				if err != nil {
-					return err
-				}
-				if ip, err := netip.ParseAddr(host); err != nil || !public(ip) {
-					return fmt.Errorf("registry address %s is not public", host)
-				}
-				return nil
-			},
-		}).DialContext,
-		TLSHandshakeTimeout: 5 * time.Second,
-	},
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
-
-// special are the special-purpose prefixes the netip predicates leave
-// out: shared address space (CGNAT), IETF protocol assignments,
-// benchmarking, documentation, and the IPv6 translation and tunnel
-// prefixes that embed an IPv4 address.
-var special = func() []netip.Prefix {
-	var out []netip.Prefix
-	for _, p := range []string{
-		"100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24",
-		"64:ff9b::/96", "64:ff9b:1::/48", "2001::/32", "2001:db8::/32", "2002::/16",
-	} {
-		out = append(out, netip.MustParsePrefix(p))
+var publicClient = sync.OnceValues(func() (*http.Client, error) {
+	transport, err := outbound.NewTransport(outbound.Options{DialTimeout: 5 * time.Second})
+	if err != nil {
+		return nil, err
 	}
-	return out
-}()
-
-// public reports whether ip is a public unicast address.
-func public(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
-		return false
-	}
-	for _, p := range special {
-		if p.Contains(ip) {
-			return false
-		}
-	}
-	return true
-}
+	return &http.Client{
+		Timeout:       10 * time.Second,
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}, nil
+})

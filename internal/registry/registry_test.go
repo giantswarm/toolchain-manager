@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"strings"
 	"testing"
+
+	"github.com/giantswarm/mcp-oauth/outbound"
+	"github.com/stretchr/testify/require"
 )
 
 // TestExistsFollowsTheAnonymousTokenFlow serves acme/jq:0.2.0 behind an
@@ -50,16 +52,39 @@ func TestExistsFollowsTheAnonymousTokenFlow(t *testing.T) {
 	}
 }
 
+// TestTheDefaultClientReachesPublicAddressesOnly routes the default client
+// through a CONNECT proxy that refuses every tunnel, so a public address shows
+// up as a CONNECT to it and no request leaves the host.
 func TestTheDefaultClientReachesPublicAddressesOnly(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
-	t.Cleanup(srv.Close)
-	c := &Client{Scheme: "http"}
-	if _, err := c.Exists(context.Background(), strings.TrimPrefix(srv.URL, "http://")+"/acme/jq:0.2.0"); err == nil || !strings.Contains(err.Error(), "not public") {
-		t.Errorf("a loopback registry = %v, want refused", err)
-	}
-	for addr, want := range map[string]bool{"20.50.2.1": true, "10.0.0.1": false, "169.254.169.254": false, "::1": false, "::ffff:127.0.0.1": false, "fd00::1": false, "100.100.1.1": false, "64:ff9b::a00:1": false, "2002:a00:1::": false, "2606:4700::1": true} {
-		if got := public(netip.MustParseAddr(addr)); got != want {
-			t.Errorf("public(%s) = %v, want %v", addr, got, want)
+	connects := make(chan string, 1)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect {
+			connects <- r.Host
 		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(proxy.Close)
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy"} {
+		t.Setenv(k, proxy.URL)
 	}
+	for _, k := range []string{"HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(k, "")
+	}
+	c := &Client{}
+
+	_, err := c.Exists(t.Context(), "20.50.2.1/acme/jq:0.2.0")
+	require.Error(t, err)
+	require.NotErrorIs(t, err, outbound.ErrRefusedDestination)
+	require.Len(t, connects, 1)
+	require.Equal(t, "20.50.2.1:443", <-connects)
+
+	for _, host := range []string{
+		"0.0.0.0", "0.1.2.3", "240.0.0.1", "255.255.255.254",
+		"10.0.0.1", "172.16.0.1", "192.168.1.1", "127.0.0.1", "169.254.169.254", "100.100.1.1",
+		"[::1]", "[::ffff:127.0.0.1]", "[fd00::1]", "[fe80::1]", "[64:ff9b::a00:1]", "[2002:a00:1::]",
+	} {
+		_, err := c.Exists(t.Context(), host+"/acme/jq:0.2.0")
+		require.ErrorIs(t, err, outbound.ErrRefusedDestination, host)
+	}
+	require.Empty(t, connects)
 }
