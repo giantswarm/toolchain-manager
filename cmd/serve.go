@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
+	"github.com/giantswarm/mcp-oauth/outbound"
 	"github.com/giantswarm/mcp-oauth/requeststate"
 	"github.com/giantswarm/mcp-toolkit/health"
 	"github.com/giantswarm/mcp-toolkit/httpx"
@@ -116,10 +117,14 @@ func serve(ctx context.Context, o serveOptions) error {
 	if err != nil {
 		return err
 	}
+	downloads, err := outbound.NewClient(outbound.Options{}, 2*time.Minute)
+	if err != nil {
+		return err
+	}
 	svc := &api.Service{
 		Sources:       pkgSources,
 		Writer:        toolchain.Writer{Sources: pkgSources, MountRoot: o.mountRoot},
-		Binaries:      binaries.Resolver{API: o.githubAPI, Token: os.Getenv("GITHUB_TOKEN"), Client: binaries.PublicClient(2 * time.Minute)},
+		Binaries:      binaries.Resolver{API: o.githubAPI, Token: os.Getenv("GITHUB_TOKEN"), Client: downloads},
 		DefaultSource: alpine.Name,
 	}
 
@@ -129,7 +134,11 @@ func serve(ctx context.Context, o serveOptions) error {
 	}
 	var guard *server.Guard
 	if authenticated {
-		gh := &github.Client{API: o.githubAPI, HTTP: binaries.PublicClient(20 * time.Second)}
+		githubHTTP, err := outbound.NewClient(outbound.Options{}, 20*time.Second)
+		if err != nil {
+			return err
+		}
+		gh := &github.Client{API: o.githubAPI, HTTP: githubHTTP}
 		kube, err := o.kube()
 		if err != nil {
 			return err
