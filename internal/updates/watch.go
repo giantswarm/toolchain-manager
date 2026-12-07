@@ -2,6 +2,8 @@ package updates
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -60,7 +62,9 @@ type Outdated struct {
 // Notifier tells a source's owning team, in its Slack channel, that a
 // toolchain is outdated.
 type Notifier interface {
-	Notice(ctx context.Context, team, channel, text, link string) error
+	// Notice posts text to channel; key is the notice's Idempotency-Key,
+	// the same every time the same notice is posted.
+	Notice(ctx context.Context, team, channel, text, link, key string) error
 }
 
 // Watch is the background job: it keeps the state of every watched
@@ -232,12 +236,20 @@ func (w *Watch) notify(ctx context.Context, r *Record) {
 		w.log().Info("updates: outdated, no channel to tell", "toolchain", r.Toolchain, "repository", r.Repository, "outdated", fp)
 		return
 	}
-	if err := w.Notifier.Notice(ctx, r.Team, r.SlackChannel, slackText(r.Watched, r.Outdated.Status), r.ReleaseURL); err != nil {
+	if err := w.Notifier.Notice(ctx, r.Team, r.SlackChannel, slackText(r.Watched, r.Outdated.Status), r.ReleaseURL, noticeKey(r, fp)); err != nil {
 		w.log().Warn("updates: notify the team", "toolchain", r.Toolchain, "channel", r.SlackChannel, "error", err)
 		return
 	}
 	r.Notified = fp
 	w.log().Info("updates: outdated, team notified", "toolchain", r.Toolchain, "repository", r.Repository, "channel", r.SlackChannel, "outdated", fp)
+}
+
+// noticeKey is the Idempotency-Key of the notice telling r's channel of the
+// outdated set fp: the SHA-256 of what it is about, hex encoded, so a check
+// that tells it again after a lost answer sends the same key.
+func noticeKey(r *Record, fp string) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{r.Repository, r.Toolchain, r.SlackChannel, fp}, "\x00")))
+	return hex.EncodeToString(sum[:])
 }
 
 func fingerprint(changes []Change) string {

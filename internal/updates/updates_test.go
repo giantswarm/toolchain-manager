@@ -186,7 +186,7 @@ func TestMajorAndTemplates(t *testing.T) {
 
 type notices struct{ sent []string }
 
-func (n *notices) Notice(_ context.Context, team, channel, text, link string) error {
+func (n *notices) Notice(_ context.Context, team, channel, text, link, _ string) error {
 	n.sent = append(n.sent, team+" "+channel+" "+link+"\n"+text)
 	return nil
 }
@@ -274,5 +274,20 @@ func TestWatchWithoutAChannelMarksOnly(t *testing.T) {
 	w.Round(ctx)
 	if w.Mark(ctx, "acme/tools", "lint", "v0.1.0") == nil || len(n.sent) != 0 {
 		t.Errorf("mark %v, notices %q", w.Mark(ctx, "acme/tools", "lint", "v0.1.0"), n.sent)
+	}
+}
+
+// A notice's key names the toolchain, its channel and the outdated set: the
+// check that tells the same set again sends the same key, a new set another.
+func TestNoticeKey(t *testing.T) {
+	r := &Record{Repository: "giantswarm/tools", Toolchain: "lint", SlackChannel: "C0123ABCDE"}
+	if noticeKey(r, "binary:lint=v2") != noticeKey(r, "binary:lint=v2") {
+		t.Error("not stable")
+	}
+	if noticeKey(r, "binary:lint=v2") == noticeKey(r, "binary:lint=v3") {
+		t.Error("two outdated sets share a key")
+	}
+	if n := len(noticeKey(r, "binary:lint=v2")); n != 64 {
+		t.Errorf("len %d", n)
 	}
 }
