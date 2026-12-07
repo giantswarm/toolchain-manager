@@ -280,7 +280,7 @@ func TestWatchWithoutAChannelMarksOnly(t *testing.T) {
 // A notice's key names the toolchain, its channel and the outdated set: the
 // check that tells the same set again sends the same key, a new set another.
 func TestNoticeKey(t *testing.T) {
-	r := &Record{Repository: "giantswarm/tools", Toolchain: "lint", SlackChannel: "C0123ABCDE"}
+	r := &Record{Watched: Watched{Repository: "giantswarm/tools", Toolchain: "lint", SlackChannel: "C0123ABCDE"}}
 	if noticeKey(r, "binary:lint=v2") != noticeKey(r, "binary:lint=v2") {
 		t.Error("not stable")
 	}
