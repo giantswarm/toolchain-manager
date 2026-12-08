@@ -3,7 +3,7 @@ module github.com/giantswarm/toolchain-manager
 go 1.26.0
 
 require (
-	github.com/giantswarm/mcp-oauth v1.29.0
+	github.com/giantswarm/mcp-oauth v1.30.0
 	github.com/giantswarm/mcp-toolkit v0.17.1
 	github.com/giantswarm/mcp-toolkit/telemetry v0.2.1
 	github.com/go-jose/go-jose/v4 v4.1.9

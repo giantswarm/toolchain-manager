@@ -33,12 +33,12 @@ type trustedIssuerEntry struct {
 	OpenIDProvider          bool     `json:"openIDProvider"`
 }
 
-// oauthEnvironment returns the OAUTH_* variables to set before
-// oauthconfig.SettingsFromEnv reads them, and whether the deprecated flags
-// supplied them. OAUTH_TRUSTED_ISSUERS, when lookup finds it, wins over the
-// flags: the flags then set nothing. The flags trust Dex as the OpenID
-// Provider people sign in with, as an entry of OAUTH_TRUSTED_ISSUERS. The
-// authorization server is always off.
+// oauthEnvironment returns the OAUTH_* values that take precedence over the
+// process environment when mcp-oauth's oauthconfig reads its settings, and
+// whether the deprecated flags supplied them. OAUTH_TRUSTED_ISSUERS, when
+// lookup finds it, wins over the flags: the flags then set nothing. The flags
+// trust Dex as the OpenID Provider people sign in with, as an entry of
+// OAUTH_TRUSTED_ISSUERS. The authorization server is always off.
 func oauthEnvironment(o *serveOptions, lookup func(string) (string, bool)) (map[string]string, bool, error) {
 	present := func(name string) bool {
 		v, ok := lookup(name)
@@ -112,17 +112,16 @@ func loadOAuthSettings(o *serveOptions, log *slog.Logger) (settings oauthconfig.
 				"replacement", "OAUTH_TRUSTED_ISSUERS")
 		}
 	}
-	if _, has := set["OAUTH_TRUSTED_ISSUERS"]; !has {
-		if v, found := os.LookupEnv("OAUTH_TRUSTED_ISSUERS"); !found || v == "" {
-			return oauthconfig.Settings{}, false, nil
+	lookup := func(name string) (string, bool) {
+		if value, ok := set[name]; ok {
+			return value, true
 		}
+		return os.LookupEnv(name)
 	}
-	for name, v := range set {
-		if err := os.Setenv(name, v); err != nil {
-			return oauthconfig.Settings{}, false, err
-		}
+	if v, found := lookup("OAUTH_TRUSTED_ISSUERS"); !found || v == "" {
+		return oauthconfig.Settings{}, false, nil
 	}
-	settings, err = oauthconfig.SettingsFromEnv()
+	settings, err = oauthconfig.SettingsFromLookup("OAUTH_", lookup)
 	if err != nil {
 		return oauthconfig.Settings{}, false, fmt.Errorf("oauth settings: %w", err)
 	}
