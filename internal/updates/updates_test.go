@@ -281,7 +281,8 @@ func TestWatchWithoutAChannelMarksOnly(t *testing.T) {
 // check that tells the same set again sends the same key, a new set another.
 func TestNoticeKey(t *testing.T) {
 	r := &Record{Watched: Watched{Repository: "giantswarm/tools", Toolchain: "lint", SlackChannel: "C0123ABCDE"}}
-	if noticeKey(r, "binary:lint=v2") != noticeKey(r, "binary:lint=v2") {
+	again := &Record{Watched: r.Watched}
+	if noticeKey(r, "binary:lint=v2") != noticeKey(again, "binary:lint=v2") {
 		t.Error("not stable")
 	}
 	if noticeKey(r, "binary:lint=v2") == noticeKey(r, "binary:lint=v3") {
