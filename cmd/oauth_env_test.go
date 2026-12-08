@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"log/slog"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -81,4 +82,5 @@ func TestLoadOAuthSettingsFromDeprecatedFlags(t *testing.T) {
 	require.Len(t, settings.TrustedIssuers, 1)
 	require.True(t, settings.TrustedIssuers[0].OpenIDProvider)
 	require.Equal(t, []string{"muster"}, settings.TrustedIssuers[0].AllowedAudiences)
+	require.Empty(t, os.Getenv("OAUTH_TRUSTED_ISSUERS"))
 }

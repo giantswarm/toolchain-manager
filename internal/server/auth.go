@@ -46,7 +46,7 @@ const grantCacheTTL = 5 * time.Minute
 // AuthConfig configures the guard.
 type AuthConfig struct {
 	// Settings is mcp-oauth's configuration, read from the OAUTH_* variables
-	// by oauthconfig.SettingsFromEnv. The authorization server is off.
+	// by mcp-oauth's oauthconfig. The authorization server is off.
 	Settings oauthconfig.Settings
 	// MCPPath is the MCP endpoint's path, whose protected resource metadata
 	// is served at /.well-known/oauth-protected-resource<MCPPath>.
