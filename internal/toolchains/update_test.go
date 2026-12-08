@@ -220,7 +220,7 @@ func TestListAndDescribeCarryTheOutdatedMark(t *testing.T) {
 
 type noticeLog struct{ channels []string }
 
-func (n *noticeLog) Notice(_ context.Context, team, channel, _, _ string) error {
+func (n *noticeLog) Notice(_ context.Context, team, channel, _, _, _ string) error {
 	n.channels = append(n.channels, team+" "+channel)
 	return nil
 }
