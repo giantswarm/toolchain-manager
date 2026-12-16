@@ -70,4 +70,4 @@ go run ./hack/record-apkindex internal/packages/alpine/testdata/apkindex helm jq
 scripts/check-golden-toolchains.sh <agent-toolchains checkout>   # build and contract-check the golden Dockerfiles
 ```
 
-The `Toolchain contract` workflow builds every golden Dockerfile and runs the contract check on it, at the giantswarm/agent-toolchains commit the source template pins.
+The `Toolchain contract` workflow builds every golden Dockerfile and runs the contract check on it, at the giantswarm/agent-toolchains commit the source template pins. For the Go fixture, its build uses the available Alpine patch in the fixture's Go minor series so the runtime check keeps working when the stable APK repository replaces a patch. The renderer test uses the recorded exact version.

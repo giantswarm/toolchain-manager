@@ -23,12 +23,25 @@ else
   mapfile -t dirs < <(find "${golden}/toolchains" "${golden}/init/toolchains" -mindepth 2 -maxdepth 2 -name Dockerfile -printf '%h\n' | sort)
 fi
 
+build_toolchain() {
+  local dir="$1" image="$2"
+  if [[ "$(realpath "$dir")" == "${golden}/toolchains/go" ]]; then
+    # Alpine replaces old Go patches in its stable repository. Keep the
+    # exact pin for the generator's golden tests and let apk choose a patch
+    # in the same Go minor series for this runtime check.
+    sed -E 's/^( +)go=([0-9]+\.[0-9]+)\.[0-9]+-r[0-9]+( +\\)$/\1go~\2\3/' "$dir/Dockerfile" |
+      docker build -t "$image" -f - "$dir"
+  else
+    docker build -t "$image" "$dir"
+  fi
+}
+
 failed=0
 for dir in "${dirs[@]}"; do
   name=$(basename "$dir")
   image="toolchain-manager-golden/${name}:check"
   echo "::group::${dir#"${root}"/}"
-  if ! docker build -t "$image" "$dir"; then
+  if ! build_toolchain "$dir" "$image"; then
     echo "FAIL  ${dir#"${root}"/}: the build failed"
     failed=1
   elif ! "${contract}/scripts/toolchain-contract.sh" "$image" "${contract}/harnesses"; then
