@@ -7,7 +7,7 @@ A section is headed with the version that ships it (`## 0.10.0 — <title>`).
 A pull request that adds notes heads them `## Next — <title>`; the release
 renames each `Next` to its version.
 
-## Next — mcp-oauth resource server and chart values on the shared layout
+## 0.6.0 — mcp-oauth resource server and chart values on the shared layout
 
 toolchain-manager validates the forwarded Dex ID token with mcp-oauth, as a
 resource server only, and the chart takes the value names of the other MCP
