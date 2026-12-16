@@ -25,14 +25,23 @@ fi
 
 build_toolchain() {
   local dir="$1" image="$2"
+  local -a build_args=(-t "$image")
+  if [[ -n ${ALPINE_IMAGE_MIRROR:-} ]]; then
+    local instruction base
+    while read -r instruction base _; do
+      if [[ "$instruction" == FROM && "$base" =~ ^docker\.io/library/alpine:[^@]+@sha256:[0-9a-f]{64}$ ]]; then
+        build_args+=(--build-context "$base=docker-image://${ALPINE_IMAGE_MIRROR}@${base##*@}")
+      fi
+    done < "$dir/Dockerfile"
+  fi
   if [[ "$(realpath "$dir")" == "${golden}/toolchains/go" ]]; then
     # Alpine replaces old Go patches in its stable repository. Keep the
     # exact pin for the generator's golden tests and let apk choose a patch
     # in the same Go minor series for this runtime check.
     sed -E 's/^( +)go=([0-9]+\.[0-9]+)\.[0-9]+-r[0-9]+( +\\)$/\1go~\2\3/' "$dir/Dockerfile" |
-      docker build -t "$image" -f - "$dir"
+      docker build "${build_args[@]}" -f - "$dir"
   else
-    docker build -t "$image" "$dir"
+    docker build "${build_args[@]}" "$dir"
   fi
 }
 
