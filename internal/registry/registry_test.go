@@ -10,6 +10,10 @@ import (
 
 	"github.com/giantswarm/mcp-oauth/outbound"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // TestExistsFollowsTheAnonymousTokenFlow serves acme/jq:0.2.0 behind an
@@ -87,4 +91,30 @@ func TestTheDefaultClientReachesPublicAddressesOnly(t *testing.T) {
 		require.ErrorIs(t, err, outbound.ErrRefusedDestination, host)
 	}
 	require.Empty(t, connects)
+}
+
+func TestTheDefaultClientSendsRequestsAsClientSpans(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
+	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+
+	ctx, call := otel.Tracer("test").Start(t.Context(), "tool.list_toolchains")
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "http://127.0.0.1:1/v2/", nil)
+	require.NoError(t, err)
+	resp, err := (&Client{}).do(req)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	call.End()
+	require.Error(t, err, "the default client reaches public addresses only")
+
+	var clientSpans []sdktrace.ReadOnlySpan
+	for _, s := range recorder.Ended() {
+		if s.SpanKind() == trace.SpanKindClient {
+			clientSpans = append(clientSpans, s)
+		}
+	}
+	require.Len(t, clientSpans, 1)
+	require.Equal(t, call.SpanContext().SpanID(), clientSpans[0].Parent().SpanID())
 }

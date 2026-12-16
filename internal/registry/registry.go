@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+
 	"github.com/giantswarm/mcp-oauth/outbound"
 )
 
@@ -177,7 +179,8 @@ func (c *Client) do(req *http.Request) (*http.Response, error) {
 	return client.Do(req)
 }
 
-// publicClient reaches public addresses only and follows no redirect.
+// publicClient reaches public addresses only and follows no redirect. Each
+// request is a client span of the call that makes it.
 var publicClient = sync.OnceValues(func() (*http.Client, error) {
 	transport, err := outbound.NewTransport(outbound.Options{DialTimeout: 5 * time.Second})
 	if err != nil {
@@ -185,7 +188,7 @@ var publicClient = sync.OnceValues(func() (*http.Client, error) {
 	}
 	return &http.Client{
 		Timeout:       10 * time.Second,
-		Transport:     transport,
+		Transport:     otelhttp.NewTransport(transport),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, nil
 })

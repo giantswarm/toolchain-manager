@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-oauth/outbound"
 	"github.com/giantswarm/mcp-oauth/requeststate"
@@ -138,6 +140,7 @@ func serve(ctx context.Context, o serveOptions) error {
 		if err != nil {
 			return err
 		}
+		githubHTTP.Transport = otelhttp.NewTransport(githubHTTP.Transport)
 		gh := &github.Client{API: o.githubAPI, HTTP: githubHTTP}
 		kube, err := o.kube()
 		if err != nil {
@@ -254,6 +257,7 @@ func (o serveOptions) kube() (client.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kubernetes client: %w", err)
 	}
+	cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { return otelhttp.NewTransport(rt) })
 	scheme := runtime.NewScheme()
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
 		return nil, err
