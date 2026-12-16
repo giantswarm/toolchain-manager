@@ -94,7 +94,7 @@ p:so:libfungw_python3.so.1=1.2.2
 
 C:Q1IzJg8+KVJHhyPo5iHyhwZ0qX7ak=
 P:go
-V:1.26.11-r0
+V:1.26.12-r0
 A:x86_64
 S:54962247
 I:186457520
@@ -106,7 +106,7 @@ m:Achill Gilgenast <achill@achill.org>
 t:1794561929
 c:9fef3abf4ac2ad313e82406783505f2f82ab9519
 D:binutils gcc musl-dev
-p:go-bootstrap=1.26.11-r0 cmd:go=1.26.11-r0 cmd:gofmt=1.26.11-r0
+p:go-bootstrap=1.26.12-r0 cmd:go=1.26.12-r0 cmd:gofmt=1.26.12-r0
 
 C:Q16BGkE6tUld0KNIpj8QqlYNHRfhM=
 P:goawk
