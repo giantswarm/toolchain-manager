@@ -10,6 +10,9 @@ import (
 
 	"github.com/giantswarm/mcp-oauth/outbound"
 	"github.com/stretchr/testify/require"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // TestExistsFollowsTheAnonymousTokenFlow serves acme/jq:0.2.0 behind an
@@ -87,4 +90,18 @@ func TestTheDefaultClientReachesPublicAddressesOnly(t *testing.T) {
 		require.ErrorIs(t, err, outbound.ErrRefusedDestination, host)
 	}
 	require.Empty(t, connects)
+}
+
+func TestDefaultRegistryClientCreatesOneClientSpan(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	tracerProvider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	ctx, parent := tracerProvider.Tracer("test").Start(t.Context(), "tool.list_toolchains")
+	defer parent.End()
+
+	_, err := (&Client{}).Exists(ctx, "127.0.0.1/acme/jq:0.2.0")
+	require.ErrorIs(t, err, outbound.ErrRefusedDestination)
+	spans := recorder.Ended()
+	require.Len(t, spans, 1)
+	require.Equal(t, trace.SpanKindClient, spans[0].SpanKind())
+	require.Equal(t, parent.SpanContext().SpanID(), spans[0].Parent().SpanID())
 }

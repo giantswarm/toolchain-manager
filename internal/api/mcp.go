@@ -9,7 +9,9 @@ import (
 	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
+	mcpotel "github.com/mark3labs/mcp-go/otel"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"go.opentelemetry.io/otel"
 
 	"github.com/giantswarm/toolchain-manager/internal/binaries"
 	"github.com/giantswarm/toolchain-manager/internal/identity"
@@ -63,6 +65,7 @@ func NewMCPServer(svc *Service, version string, extra ...mcpserver.ServerOption)
 	opts := []mcpserver.ServerOption{
 		mcpserver.WithToolCapabilities(false),
 		mcpserver.WithInstructions(instr),
+		mcpserver.WithTracer(mcpotel.NewTracer(otel.Tracer("github.com/giantswarm/toolchain-manager"))),
 		brandmcpgo.WithGiantSwarmIcon(),
 	}
 	opts = append(opts, mcpserver.WithToolHandlerMiddleware(relayURLElicitations(svc.URLElicitations)))

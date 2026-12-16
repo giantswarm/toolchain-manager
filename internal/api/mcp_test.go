@@ -13,6 +13,10 @@ import (
 
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/giantswarm/toolchain-manager/internal/binaries"
 	"github.com/giantswarm/toolchain-manager/internal/packages"
@@ -112,6 +116,23 @@ func golden(t *testing.T, path, got string) {
 	if string(want) != got {
 		t.Errorf("%s differs from the golden file (run go test ./internal/api -update and review the diff)", path)
 	}
+}
+
+func TestSearchPackagesCreatesToolSpan(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	tracerProvider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(tracerProvider)
+	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	mcpClient := newTestClient(t)
+
+	var result SearchResult
+	require.Empty(t, call(t, mcpClient, ToolSearchPackages, map[string]any{"query": "helm"}, &result))
+	var spanNames []string
+	for _, span := range recorder.Ended() {
+		spanNames = append(spanNames, span.Name())
+	}
+	require.Contains(t, spanNames, "tool."+ToolSearchPackages)
 }
 
 func TestSearchPackagesHelm(t *testing.T) {

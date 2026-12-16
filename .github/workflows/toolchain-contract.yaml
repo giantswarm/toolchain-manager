@@ -38,4 +38,6 @@ jobs:
           path: .toolchain-contract
 
       - name: Every written Dockerfile keeps the contract
+        env:
+          ALPINE_IMAGE_MIRROR: public.ecr.aws/docker/library/alpine
         run: scripts/check-golden-toolchains.sh .toolchain-contract

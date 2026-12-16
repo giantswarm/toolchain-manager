@@ -18,6 +18,8 @@ import (
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/spf13/cobra"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/propagation"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -111,8 +113,15 @@ func serve(ctx context.Context, o serveOptions) error {
 	}
 	defer flushTelemetry()
 
-	client := &http.Client{Timeout: 2 * time.Minute}
-	pkgSources, err := packages.NewRegistry(alpine.New(alpine.Config{Fetcher: alpine.HTTPFetcher{Mirror: o.alpineMirror, Client: client}}))
+	alpineHTTPClient := &http.Client{
+		Timeout: 2 * time.Minute,
+		Transport: otelhttp.NewTransport(
+			http.DefaultTransport,
+			// A package mirror can be outside the trace trust boundary.
+			otelhttp.WithPropagators(propagation.NewCompositeTextMapPropagator()),
+		),
+	}
+	pkgSources, err := packages.NewRegistry(alpine.New(alpine.Config{Fetcher: alpine.HTTPFetcher{Mirror: o.alpineMirror, Client: alpineHTTPClient}}))
 	if err != nil {
 		return err
 	}
@@ -253,6 +262,7 @@ func (o serveOptions) kube() (client.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kubernetes client: %w", err)
 	}
+	cfg.Wrap(func(transport http.RoundTripper) http.RoundTripper { return otelhttp.NewTransport(transport) })
 	scheme := runtime.NewScheme()
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
 		return nil, err
