@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -193,14 +192,16 @@ func TestListAndDescribeCarryTheOutdatedMark(t *testing.T) {
 	}
 	notified := &noticeLog{}
 	c.Updates = &updates.Watch{Updater: c.Updater, Client: fake.NewClientBuilder().WithScheme(scheme).Build(), Namespace: ns,
-		Name: "toolchain-manager-updates", Notifier: notified, Interval: time.Hour}
+		Name: "toolchain-manager-updates", Notifier: notified}
 	ctx := as("grant")
 
 	list, err := c.List(ctx, ListOptions{Name: "lint"})
 	if err != nil || len(list.Toolchains) != 1 || list.Toolchains[0].Outdated != nil {
 		t.Fatalf("list before a check = %+v, %v", list, err)
 	}
-	c.Updates.Round(context.Background())
+	if err := c.checkUpdates(t.Context(), "grant"); err != nil {
+		t.Fatal(err)
+	}
 	list, err = c.List(ctx, ListOptions{Name: "lint"})
 	if err != nil {
 		t.Fatal(err)

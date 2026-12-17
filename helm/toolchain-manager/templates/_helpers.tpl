@@ -87,21 +87,10 @@ Usage: include "toolchain-manager.urlTarget" "http://muster.agent-platform.svc.c
 {{- end -}}
 
 {{/*
-The OTLP collector the traces go to, as urlTarget renders it. Without a port
-in the endpoint: 443 for https, else the protocol's (4317 gRPC, 4318 HTTP).
-Empty without an endpoint.
+The OTLP collector the traces go to, using the same URL as the exporter.
 */}}
 {{- define "toolchain-manager.otlpTarget" -}}
-{{- $otel := .Values.observability.otel -}}
-{{- with $otel.endpoint -}}
-{{- $url := urlParse (ternary . (printf "http://%s" .) (contains "://" .)) -}}
-{{- if or (contains ":" $url.host) (eq $url.scheme "https") -}}
-{{- include "toolchain-manager.urlTarget" . -}}
-{{- else -}}
-{{- $target := include "toolchain-manager.urlTarget" (printf "http://%s:%s" $url.host (ternary "4318" "4317" (eq $otel.protocol "http/protobuf"))) -}}
-{{- $target -}}
-{{- end -}}
-{{- end -}}
+{{- include "toolchain-manager.urlTarget" .Values.observability.otel.endpoint -}}
 {{- end -}}
 
 {{/*
@@ -116,7 +105,6 @@ oauth.* layout, else from the deprecated auth.* key it replaces:
   issuer                oauth.authorizationServer.issuer, else
                         https://<name>.<global.domain>, else the render fails
   resource              oauth.resourceServer.resource
-  requestState          oauth.requestStateSecret, else auth.requestStateSecret
 mounts lists the CA Secrets to mount, each {volume, dir, secret, key}.
 */}}
 {{- define "toolchain-manager.oauth" -}}
@@ -170,7 +158,6 @@ mounts lists the CA Secrets to mount, each {volume, dir, secret, key}.
 {{- $_ = set $r "insecure" (and (hasPrefix "http://" $issuer) (not (has $host (list "localhost" "127.0.0.1" "::1")))) -}}
 {{- $_ = set $r "resource" $rs.resource -}}
 {{- end -}}
-{{- $_ = set $r "requestState" (ternary $o.requestStateSecret .Values.auth.requestStateSecret (ne $o.requestStateSecret.name "")) -}}
 {{- toJson $r -}}
 {{- end -}}
 

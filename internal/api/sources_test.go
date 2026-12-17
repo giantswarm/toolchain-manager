@@ -8,7 +8,10 @@ import (
 	"testing"
 
 	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -114,6 +117,38 @@ func TestSourceToolsAnswerAsTheCaller(t *testing.T) {
 	if len(offered.Toolchains) != 1 || offered.Toolchains[0].Name != "jq" || offered.Toolchains[0].Image != "registry.acme.io/toolchains/jq:0.2.0" {
 		t.Errorf("list_toolchains: %+v", offered)
 	}
+
+	t.Run("streamable HTTP catalog", func(t *testing.T) {
+		handler := mcpserver.NewStreamableHTTPServer(NewMCPServer(svc, "test"), mcpserver.WithStateLess(true))
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := identity.ContextWith(r.Context(), &identity.Identity{Subject: "d"})
+			if r.Header.Get("Authorization") == "Bearer test-grant" {
+				ctx = identity.ContextWithGrant(ctx, "grant")
+			}
+			handler.ServeHTTP(w, r.WithContext(ctx))
+		}))
+		defer server.Close()
+		wireClient, err := client.NewStreamableHttpClient(server.URL+"/mcp", transport.WithHTTPHeaders(map[string]string{
+			"Authorization": "Bearer test-grant",
+		}))
+		require.NoError(t, err)
+		defer func() { _ = wireClient.Close() }()
+		require.NoError(t, wireClient.Start(t.Context()))
+		_, err = wireClient.Initialize(t.Context(), init)
+		require.NoError(t, err)
+
+		var result toolchains.ListResult
+		callAs(t, wireClient, t.Context(), ToolListToolchains, nil, &result)
+		require.Empty(t, result.Status)
+		require.Len(t, result.Toolchains, 1)
+		require.Len(t, result.Toolchains[0].Published, 2)
+		require.Equal(t, "registry.acme.io/toolchains/jq:0.2.0", result.Toolchains[0].Published[0].Image)
+		callAs(t, wireClient, t.Context(), ToolListToolchains, map[string]any{"names": []string{"jq", "missing"}}, &result)
+		require.Len(t, result.Toolchains, 1)
+		require.Equal(t, "jq", result.Toolchains[0].Name)
+		callAs(t, wireClient, t.Context(), ToolListToolchains, map[string]any{"names": []string{"missing"}}, &result)
+		require.Empty(t, result.Toolchains)
+	})
 
 	var removed sources.Source
 	callAs(t, c, dev, ToolRemoveSource, map[string]any{"source": "acme-tools"}, &removed)

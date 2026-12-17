@@ -103,9 +103,7 @@ func (g *Guard) Shutdown(ctx context.Context) error {
 
 type pinnedGrantKey struct{}
 
-// Protect admits a call with a valid Dex ID token and puts the caller and
-// the verified App token on its context. Every grant header is dropped, so
-// nothing downstream reads one unverified.
+// Protect puts the validated caller and their GitHub grant on the request context.
 func (g *Guard) Protect(next http.Handler) http.Handler {
 	admitted := g.handler.ValidateToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
@@ -114,13 +112,7 @@ func (g *Guard) Protect(next http.Handler) http.Handler {
 			g.refuse(w, r, errors.New("no validated caller"))
 			return
 		}
-		idToken, err := handler.ProviderIDTokenFromContext(ctx)
-		if err != nil {
-			g.refuse(w, r, fmt.Errorf("the bearer is no ID token of the provider people sign in with: %w", err))
-			return
-		}
-		id := callerIdentity(user)
-		ctx = identity.ContextWithIDToken(identity.ContextWith(ctx, id), idToken)
+		ctx = identity.ContextWith(ctx, callerIdentity(user))
 		grant, _ := ctx.Value(pinnedGrantKey{}).(string)
 		if !g.cfg.Pinned && g.cfg.GrantApp != "" {
 			grant = strings.TrimSpace(r.Header.Get(GrantHeaderPrefix + g.cfg.GrantApp))
@@ -141,6 +133,8 @@ func (g *Guard) Protect(next http.Handler) http.Handler {
 		}
 		ctx = identity.ContextWithGrant(ctx, grant)
 		r = r.Clone(ctx)
+		r.Header.Del("Authorization")
+		r.Header.Del(IDTokenHeader)
 		for name := range r.Header {
 			if strings.HasPrefix(http.CanonicalHeaderKey(name), http.CanonicalHeaderKey(GrantHeaderPrefix)) {
 				r.Header.Del(name)

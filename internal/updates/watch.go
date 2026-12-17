@@ -69,7 +69,7 @@ type Notifier interface {
 
 // Watch is the background job: it keeps the state of every watched
 // toolchain's pins in a ConfigMap of the manager's namespace, checks them
-// every Interval, marks a toolchain outdated with a notification and tells
+// after discovery, marks a toolchain outdated with a notification and tells
 // the owning team's channel once per set of outdated pins. It changes
 // nothing in a source.
 type Watch struct {
@@ -80,7 +80,6 @@ type Watch struct {
 	Name      string
 	// Notifier tells the team; nil leaves the notice to the tools.
 	Notifier Notifier
-	Interval time.Duration
 	Log      *slog.Logger
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
@@ -88,7 +87,6 @@ type Watch struct {
 	mu      sync.Mutex
 	records map[string]*Record
 	loaded  bool
-	kick    chan struct{}
 }
 
 // Key is a toolchain's record key: a ConfigMap data key.
@@ -96,8 +94,21 @@ func Key(repository, name string) string {
 	return strings.NewReplacer("/", ".").Replace(strings.ToLower(repository)) + "." + name
 }
 
-// Observe records the newest offered version of a toolchain; a version
-// other than the recorded one replaces its record and is checked at once.
+// IsCurrent reports whether the release and its notification target are current.
+func (w *Watch) IsCurrent(ctx context.Context, t Watched) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.loadLocked(ctx); err != nil {
+		return false
+	}
+	return w.records[Key(t.Repository, t.Toolchain)].matches(t)
+}
+
+func (r *Record) matches(t Watched) bool {
+	return r != nil && r.Version == t.Version && r.Team == t.Team && r.SlackChannel == t.SlackChannel && r.ReleaseURL == t.ReleaseURL
+}
+
+// Observe records the newest offered version of a toolchain.
 func (w *Watch) Observe(ctx context.Context, t Watched) {
 	w.mu.Lock()
 	if err := w.loadLocked(ctx); err != nil {
@@ -107,11 +118,14 @@ func (w *Watch) Observe(ctx context.Context, t Watched) {
 	}
 	key := Key(t.Repository, t.Toolchain)
 	r, ok := w.records[key]
-	if ok && r.Version == t.Version && r.Team == t.Team && r.SlackChannel == t.SlackChannel && r.ReleaseURL == t.ReleaseURL {
+	if r.matches(t) {
 		w.mu.Unlock()
 		return
 	}
 	if ok && r.Version == t.Version {
+		if r.Team != t.Team || r.SlackChannel != t.SlackChannel {
+			r.Notified = ""
+		}
 		r.Watched = t
 	} else {
 		w.records[key] = &Record{Watched: t}
@@ -120,9 +134,6 @@ func (w *Watch) Observe(ctx context.Context, t Watched) {
 	w.mu.Unlock()
 	if err != nil {
 		w.log().Warn("updates: save the state", "toolchain", t.Toolchain, "error", err)
-	}
-	if !ok || r.Version != t.Version {
-		w.wake()
 	}
 }
 
@@ -142,43 +153,8 @@ func (w *Watch) Mark(ctx context.Context, repository, name, version string) *Out
 	return &o
 }
 
-// Run checks every watched toolchain each Interval until ctx ends, and at
-// once for a newly observed version.
-func (w *Watch) Run(ctx context.Context) {
-	w.mu.Lock()
-	if w.kick == nil {
-		w.kick = make(chan struct{}, 1)
-	}
-	kick := w.kick
-	w.mu.Unlock()
-	t := time.NewTicker(w.Interval)
-	defer t.Stop()
-	for {
-		w.Round(ctx)
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		case <-kick:
-		}
-	}
-}
-
-func (w *Watch) wake() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.kick == nil {
-		return
-	}
-	select {
-	case w.kick <- struct{}{}:
-	default:
-	}
-}
-
-// Round checks every watched toolchain once and notifies the teams of the
-// newly outdated ones.
-func (w *Watch) Round(ctx context.Context) {
+// Round checks the toolchains confirmed by the current discovery pass.
+func (w *Watch) Round(ctx context.Context, active map[string]bool) {
 	w.mu.Lock()
 	if err := w.loadLocked(ctx); err != nil {
 		w.mu.Unlock()
@@ -186,8 +162,10 @@ func (w *Watch) Round(ctx context.Context) {
 		return
 	}
 	todo := make([]Record, 0, len(w.records))
-	for _, r := range w.records {
-		todo = append(todo, *r)
+	for key, r := range w.records {
+		if active[key] {
+			todo = append(todo, *r)
+		}
 	}
 	w.mu.Unlock()
 	sort.Slice(todo, func(i, j int) bool {
@@ -210,8 +188,7 @@ func (w *Watch) Round(ctx context.Context) {
 			w.notify(ctx, &r)
 		}
 		w.mu.Lock()
-		// A record replaced meanwhile by a newer version stays as it is.
-		if cur, ok := w.records[Key(r.Repository, r.Toolchain)]; ok && cur.Version == r.Version {
+		if cur := w.records[Key(r.Repository, r.Toolchain)]; cur.matches(r.Watched) {
 			*cur = r
 		}
 		err = w.saveLocked(ctx)

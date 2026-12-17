@@ -5,17 +5,15 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/giantswarm/mcp-oauth/providers"
 	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
-	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpotel "github.com/mark3labs/mcp-go/otel"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"go.opentelemetry.io/otel"
 
 	"github.com/giantswarm/toolchain-manager/internal/binaries"
-	"github.com/giantswarm/toolchain-manager/internal/identity"
 	"github.com/giantswarm/toolchain-manager/internal/packages"
+	"github.com/giantswarm/toolchain-manager/internal/source"
 )
 
 // Tool names.
@@ -28,25 +26,6 @@ const (
 
 const instructions = "Build toolchains for coding agents. A toolchain is a named set of tools published as its own OCI image, mounted read-only into a Session at /opt/kagent/tools/<name> beside the unchanged Harness image, its bin/ on PATH. search_packages finds a package source's packages with their versions per branch and, for an exact name, the dependency closure apk installs (packages and shared libraries). add_packages and add_binary write the toolchain's Dockerfile from the picked packages and release binaries, each pinned (a package to its branch's version, a binary to its version and checksum), with a wrapper in bin/ per tool that sets its environment: pass the Dockerfile they returned to change the same toolchain again; a hand-written Dockerfile is refused, since the manager does not edit it. init_source renders the files of a new toolchain source repository: its layout, the CI that runs the toolchain contract check on every pull request and publishes each changed toolchain on a merge, optional Renovate and one example toolchain. They write to no repository: the files are returned."
 
-// URLElicitor relays URL elicitations with state bound to a validated caller.
-type URLElicitor = urlelicitationmcpgo.Elicitor[*providers.UserInfo]
-
-// relayURLElicitations passes URL interactions muster requests on to the
-// tool's caller, with requestState sealed for that caller.
-func relayURLElicitations(elicitor *URLElicitor) mcpserver.ToolHandlerMiddleware {
-	return urlelicitationmcpgo.RelayMiddleware(elicitor, userOf)
-}
-
-// userOf is the caller as the request state is sealed for: the issuer,
-// subject and client of the Dex ID token the guard validated.
-func userOf(ctx context.Context) (*providers.UserInfo, bool) {
-	id, ok := identity.FromContext(ctx)
-	if !ok {
-		return nil, false
-	}
-	return &providers.UserInfo{Issuer: id.Issuer, ID: id.Subject, ClientID: id.ClientID, Email: id.Email}, true
-}
-
 // NewMCPServer builds the MCP server of the service's tools.
 func NewMCPServer(svc *Service, version string, extra ...mcpserver.ServerOption) *mcpserver.MCPServer {
 	instr := instructions
@@ -58,17 +37,15 @@ func NewMCPServer(svc *Service, version string, extra ...mcpserver.ServerOption)
 		if svc.Toolchains.Updater != nil {
 			instr += updateInstructions
 		}
-		if svc.Toolchains.Users != nil {
-			instr += deprecateInstructions
-		}
+		instr += deprecateInstructions
 	}
 	opts := []mcpserver.ServerOption{
 		mcpserver.WithToolCapabilities(false),
+		mcpserver.WithOutputSchemaValidation(),
 		mcpserver.WithInstructions(instr),
 		mcpserver.WithTracer(mcpotel.NewTracer(otel.Tracer("github.com/giantswarm/toolchain-manager"))),
 		brandmcpgo.WithGiantSwarmIcon(),
 	}
-	opts = append(opts, mcpserver.WithToolHandlerMiddleware(relayURLElicitations(svc.URLElicitations)))
 	opts = append(opts, extra...)
 	s := mcpserver.NewMCPServer("toolchain-manager", version, opts...)
 	t := &tools{svc: svc}
@@ -101,18 +78,21 @@ func NewMCPServer(svc *Service, version string, extra ...mcpserver.ServerOption)
 	}
 
 	s.AddTool(mcp.NewTool(ToolSearchPackages, append([]mcp.ToolOption{
+		mcp.WithOutputSchema[SearchResult](),
 		mcp.WithDescription("Read-only. Search a package source for packages whose name contains query: each with its version on every branch the source offers, the exact name first. For a package named exactly as the query, closures holds its dependency closure per branch: every package the install adds (with what pulled it in) and the shared libraries they need with their providers."),
 		mcp.WithString("query", mcp.Required(), mcp.Description("Package name or part of it, such as helm")),
 		sourceProp,
 	}, hints(true, true)...)...), t.searchPackages)
 
 	s.AddTool(mcp.NewTool(ToolAddPackages, append(append([]mcp.ToolOption{
+		mcp.WithOutputSchema[ToolchainResult](),
 		mcp.WithDescription("Writes nothing to a repository. Add packages of a package source to a toolchain and return its Dockerfile: each package pinned to its version on the toolchain's branch, installed with its dependencies under the mount directory, a bin/ wrapper and a version command declared per tool, and the dependency closure of all its packages. Pass dockerfile to change an existing toolchain, name for a new one. Without tools, each package declares the command of its own name, else every command it provides."),
 		mcp.WithArray("packages", mcp.Required(), mcp.Description("Packages, name or name=version (the branch's version; another is refused)"), mcp.WithStringItems()),
 		mcp.WithArray("tools", mcp.Description("Tools to declare instead of the packages' default ones"), mcp.Items(toolEntry)),
 	}, toolchainProps...), hints(true, true)...)...), t.addPackages)
 
 	s.AddTool(mcp.NewTool(ToolAddBinary, append(append([]mcp.ToolOption{
+		mcp.WithOutputSchema[ToolchainResult](),
 		mcp.WithDescription("Writes nothing to a repository. Add a single binary to a toolchain -- a release asset of a GitHub release, or a URL -- pinned by version and its SHA-256 checksum per architecture (amd64, arm64), installed as usr/local/bin/<binary> under the mount directory with a bin/ wrapper, and return the toolchain's Dockerfile. An archive (.tar.gz, .tgz, .tar.xz, .zip) is unpacked and its file path, or the file named binary, installed. Asset and URL are templates of {version} (without a leading v), {tag}, {arch} (amd64, arm64) and {machine} (x86_64, aarch64). The checksum is the release asset's digest, else the given one, else the download's."),
 		mcp.WithString("binary", mcp.Required(), mcp.Description("Command name the binary installs as")),
 		mcp.WithString("version", mcp.Required(), mcp.Description("Release tag (v2.5.0) or, with url, the version the URL takes")),
@@ -126,6 +106,7 @@ func NewMCPServer(svc *Service, version string, extra ...mcpserver.ServerOption)
 	}, toolchainProps...), hints(true, true)...)...), t.addBinary)
 
 	s.AddTool(mcp.NewTool(ToolInitSource, append([]mcp.ToolOption{
+		mcp.WithOutputSchema[sourceResult](),
 		mcp.WithDescription("Writes nothing to a repository. Render the files of a new toolchain source repository: README.md, the toolchain contract check as a required CI workflow on every pull request, the release workflow that checks, publishes (multi-arch, its version and latest) and tags each changed toolchain on a merge, renovate.json5 when renovate is true, and one example toolchain (jq) whose Dockerfile the manager wrote."),
 		mcp.WithString("repository", mcp.Required(), mcp.Description("The source's repository, owner/name")),
 		mcp.WithString("registry", mcp.Required(), mcp.Description("Image repository prefix the toolchains publish under, <registry>/<name>, such as registry.example.com/team/toolchains")),
@@ -210,6 +191,11 @@ func (t *tools) addBinary(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 	return result(t.svc.AddBinary(ctx, args.target(), br, packages.Tool{Version: args.VersionCommand, Env: args.Env}))
 }
 
+type sourceResult struct {
+	Repository string        `json:"repository"`
+	Files      []source.File `json:"files"`
+}
+
 func (t *tools) initSource(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	var args struct {
 		Repository string `json:"repository"`
@@ -220,7 +206,7 @@ func (t *tools) initSource(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	files, err := t.svc.InitSource(ctx, args.Repository, args.Registry, args.Renovate)
-	return result(map[string]any{"repository": args.Repository, "files": files}, err)
+	return result(sourceResult{Repository: args.Repository, Files: files}, err)
 }
 
 // result is a tool's JSON answer, or its error as a tool error.
@@ -232,5 +218,5 @@ func result[T any](v T, err error) (*mcp.CallToolResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	return mcp.NewToolResultText(string(b)), nil
+	return mcp.NewToolResultStructured(v, string(b)), nil
 }
