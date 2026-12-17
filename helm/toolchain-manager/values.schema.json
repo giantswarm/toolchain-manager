@@ -36,7 +36,7 @@
                 },
                 "requestStateSecret": {
                     "type": "object",
-                    "description": "Deprecated: use `oauth.requestStateSecret`.",
+                    "description": "Deprecated. The server no longer calls other MCP tools.",
                     "additionalProperties": false,
                     "properties": {
                         "key": {
@@ -265,7 +265,7 @@
             "properties": {
                 "agentManagerToolsPrefix": {
                     "type": "string",
-                    "description": "agent-manager's tool prefix in muster."
+                    "description": "Deprecated. No outbound tool prefix is configured."
                 },
                 "mcpServer": {
                     "type": "object",
@@ -468,7 +468,7 @@
                 },
                 "mcpUrl": {
                     "type": "string",
-                    "description": "muster's MCP endpoint, where `deprecate_toolchain` asks agent-manager, as the person, which agents and Sessions use a toolchain. Rendered with `agentManagerToolsPrefix`; either empty serves no `deprecate_toolchain`."
+                    "description": "Deprecated. No outbound MCP endpoint is configured."
                 }
             }
         },
@@ -566,7 +566,7 @@
                 },
                 "requestStateSecret": {
                     "type": "object",
-                    "description": "Existing Secret in the release namespace with the 32-byte key (base64 or hex) that seals the requestState of a URL interaction relayed to the tool's caller as URL mode elicitation, mounted as `OAUTH_REQUEST_STATE_KEY_FILE`; `previousKey` names the Secret's key holding the key before a rotation, mounted as `OAUTH_REQUEST_STATE_PREVIOUS_KEY_FILE`. Each server has its own key. Empty name uses the deprecated `auth.requestStateSecret`; with neither, a URL interaction is answered as a tool error naming its URL.",
+                    "description": "Deprecated. The server no longer calls other MCP tools.",
                     "additionalProperties": false,
                     "properties": {
                         "key": {
@@ -706,7 +706,7 @@
                     "properties": {
                         "endpoint": {
                             "type": "string",
-                            "description": "OTLP endpoint traces are exported to, e.g. `http://otlp-gateway.kube-system.svc:4317`. Empty exports nothing; the W3C propagator still carries an inbound traceparent."
+                            "description": "OTLP endpoint traces are exported to, e.g. `http://otlp-gateway.kube-system.svc:4318`. Empty exports nothing; the W3C propagator still carries an inbound traceparent."
                         },
                         "headers": {
                             "type": "string",
@@ -902,6 +902,19 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
+                "githubTokenSecretRef": {
+                    "type": "object",
+                    "description": "Optional Secret with a read-only GitHub token for background discovery of private toolchain repositories. Public sources need no credential.",
+                    "additionalProperties": false,
+                    "properties": {
+                        "key": {
+                            "type": "string"
+                        },
+                        "name": {
+                            "type": "string"
+                        }
+                    }
+                },
                 "interval": {
                     "type": "string",
                     "description": "How often the background job checks the pins of the toolchains the manager wrote and marks the outdated ones (Go duration); 0 serves no `update_toolchain` and no outdated mark."

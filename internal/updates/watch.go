@@ -96,6 +96,20 @@ func Key(repository, name string) string {
 	return strings.NewReplacer("/", ".").Replace(strings.ToLower(repository)) + "." + name
 }
 
+// Observes reports whether the release and its notification target are current.
+func (w *Watch) Observes(ctx context.Context, t Watched) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.loadLocked(ctx); err != nil {
+		return false
+	}
+	return w.records[Key(t.Repository, t.Toolchain)].matches(t)
+}
+
+func (r *Record) matches(t Watched) bool {
+	return r != nil && r.Version == t.Version && r.Team == t.Team && r.SlackChannel == t.SlackChannel && r.ReleaseURL == t.ReleaseURL
+}
+
 // Observe records the newest offered version of a toolchain; a version
 // other than the recorded one replaces its record and is checked at once.
 func (w *Watch) Observe(ctx context.Context, t Watched) {
@@ -107,7 +121,7 @@ func (w *Watch) Observe(ctx context.Context, t Watched) {
 	}
 	key := Key(t.Repository, t.Toolchain)
 	r, ok := w.records[key]
-	if ok && r.Version == t.Version && r.Team == t.Team && r.SlackChannel == t.SlackChannel && r.ReleaseURL == t.ReleaseURL {
+	if r.matches(t) {
 		w.mu.Unlock()
 		return
 	}

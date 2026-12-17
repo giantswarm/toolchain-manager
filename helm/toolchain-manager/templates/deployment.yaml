@@ -48,10 +48,6 @@ spec:
             {{- with .Values.github.appInstallURL }}
             - --github-app-install-url={{ . }}
             {{- end }}
-            {{- if and .Values.muster.mcpUrl .Values.muster.agentManagerToolsPrefix }}
-            - --muster-mcp-url={{ .Values.muster.mcpUrl }}
-            - --agent-manager-tools-prefix={{ .Values.muster.agentManagerToolsPrefix }}
-            {{- end }}
             - --updates-interval={{ .Values.updates.interval }}
             {{- if .Values.klausGateway.url }}
             - --klaus-gateway-url={{ .Values.klausGateway.url }}
@@ -72,6 +68,15 @@ spec:
               value: {{ join "," . | quote }}
             {{- end }}
             {{- if eq (include "toolchain-manager.auth" .) "true" }}
+            {{- with .Values.updates.githubTokenSecretRef }}
+            {{- if .name }}
+            - name: TOOLCHAIN_UPDATES_GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .name | quote }}
+                  key: {{ .key | quote }}
+            {{- end }}
+            {{- end }}
             - name: OAUTH_ENABLE_AUTHORIZATION_SERVER
               value: "false"
             - name: OAUTH_ISSUER
@@ -92,16 +97,6 @@ spec:
             - name: OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS
               value: "true"
             {{- end }}
-            {{- with $oauth.requestState }}
-            {{- if .name }}
-            - name: OAUTH_REQUEST_STATE_KEY_FILE
-              value: /etc/toolchain-manager/request-state/{{ .key }}
-            {{- with .previousKey }}
-            - name: OAUTH_REQUEST_STATE_PREVIOUS_KEY_FILE
-              value: /etc/toolchain-manager/request-state/{{ . }}
-            {{- end }}
-            {{- end }}
-            {{- end }}
             {{- end }}
             {{- with .Values.observability.otel }}
             {{- if .endpoint }}
@@ -116,7 +111,7 @@ spec:
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: {{ .endpoint | quote }}
             - name: OTEL_EXPORTER_OTLP_PROTOCOL
-              value: {{ .protocol | default "grpc" | quote }}
+              value: {{ .protocol | default "http/protobuf" | quote }}
             {{- with .headers }}
             - name: OTEL_EXPORTER_OTLP_HEADERS
               value: {{ . | quote }}
@@ -175,11 +170,6 @@ spec:
               mountPath: {{ .dir }}
               readOnly: true
             {{- end }}
-            {{- if $oauth.requestState.name }}
-            - name: request-state
-              mountPath: /etc/toolchain-manager/request-state
-              readOnly: true
-            {{- end }}
             {{- if .Values.klausGateway.url }}
             - name: klaus-gateway-token
               mountPath: /var/run/secrets/klaus-gateway
@@ -195,20 +185,6 @@ spec:
         - name: {{ .volume }}
           secret:
             secretName: {{ .secret }}
-        {{- end }}
-        {{- with $oauth.requestState }}
-        {{- if .name }}
-        - name: request-state
-          secret:
-            secretName: {{ .name }}
-            items:
-              - key: {{ .key }}
-                path: {{ .key }}
-              {{- with .previousKey }}
-              - key: {{ . }}
-                path: {{ . }}
-              {{- end }}
-        {{- end }}
         {{- end }}
         {{- if .Values.klausGateway.url }}
         {{- /* The manager's own identity toward klaus-gateway, verified there by TokenReview. */}}

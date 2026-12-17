@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/identity"
@@ -25,21 +27,65 @@ import (
 // from.
 func UpdateBranch(name string) string { return "toolchain-update/" + name }
 
-// watch hands the newest offered version of t to the background job and
-// marks t's version with its outdated notification.
-func (c *Catalog) watch(ctx context.Context, t *Toolchain) {
-	if c.Updates == nil {
-		return
+func (c *Catalog) markOutdated(ctx context.Context, t *Toolchain) {
+	if c.Updates != nil {
+		t.Outdated = c.Updates.Mark(ctx, t.Repository, t.Name, t.Version)
 	}
-	if o, ok := t.offered(); ok {
-		if r, ok := c.declarations.Load(t.Repository + "@" + t.Name + "/" + o.Version); ok {
-			c.Updates.Observe(ctx, updates.Watched{
-				Source: t.Source, Repository: t.Repository, Toolchain: t.Name, Version: o.Version, ReleaseURL: o.ReleaseURL,
-				Team: t.team, SlackChannel: t.channel, Spec: r.(released).spec,
-			})
+}
+
+// RunUpdateDiscovery refreshes the latest offered versions for update checks
+// with the background GitHub credential.
+func (c *Catalog) RunUpdateDiscovery(ctx context.Context, token string, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		if err := c.refreshUpdates(ctx, token); err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "discover toolchain updates", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
-	t.Outdated = c.Updates.Mark(ctx, t.Repository, t.Name, t.Version)
+}
+
+func (c *Catalog) refreshUpdates(ctx context.Context, token string) error {
+	list, err := c.readPublished(ctx, token, "", "")
+	if err != nil {
+		return err
+	}
+	if list.Status != "" {
+		return errors.New("GitHub refused the background credential")
+	}
+	var failures []error
+	for _, source := range list.Unreachable {
+		failures = append(failures, fmt.Errorf("%s: %s", source.Repository, source.Reason))
+	}
+	for _, entry := range list.Toolchains {
+		newest, offered := entry.offered()
+		if !offered {
+			continue
+		}
+		watched := updates.Watched{
+			Source: newest.Source, Repository: newest.Repository, Toolchain: newest.Name,
+			Version: newest.Version, ReleaseURL: newest.ReleaseURL, Team: newest.team, SlackChannel: newest.channel,
+		}
+		if c.Updates.Observes(ctx, watched) {
+			continue
+		}
+		tag := newest.Name + "/" + newest.Version
+		dockerfile, err := c.GitHub.File(ctx, token, newest.Repository, dockerfilePath(newest.Name), tag)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s at %s: %w", newest.Repository, tag, err))
+			continue
+		}
+		if spec, err := toolchain.Read(dockerfile); err == nil {
+			watched.Spec = &spec
+		}
+		c.Updates.Observe(ctx, watched)
+	}
+	return errors.Join(failures...)
 }
 
 // UpdateResult is update_toolchain's answer.

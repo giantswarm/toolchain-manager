@@ -16,7 +16,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/giantswarm/toolchain-manager/internal/github"
@@ -35,18 +34,11 @@ type Catalog struct {
 	// Registry tells whether a published version's image exists; nil
 	// leaves it to the source's CI jobs.
 	Registry ImageChecker
-	// Users names the agents and Sessions that use a toolchain, asked as the
-	// person (agent-manager through muster); nil serves no deprecation.
-	Users UsageReader
-	// Updates keeps the outdated marks of the newest offered versions, which
-	// the catalog's reads hand it; Updater writes an update's Dockerfile.
+	// Updates keeps the outdated marks of the newest offered versions.
+	// Updater writes an update's Dockerfile.
 	// Either nil serves no updates.
 	Updates *updates.Watch
 	Updater *updates.Updater
-
-	// declarations caches what a released Dockerfile declares, by
-	// repository and tag: a release's tag does not move.
-	declarations sync.Map
 }
 
 // ImageChecker tells whether an image tag exists: registry.ErrUnknown when
@@ -69,7 +61,7 @@ type Toolchain struct {
 	// Versions are the published versions' names, newest first: the offered
 	// ones, and the deprecated ones too where asked.
 	Versions []string `json:"versions"`
-	// Published are those versions with their images and tools.
+	// Published are those versions with their image and release metadata.
 	Published []Version `json:"published"`
 	// Deprecated is set when the whole toolchain is deprecated.
 	Deprecated *Deprecated `json:"deprecated,omitempty"`
@@ -83,20 +75,12 @@ type Toolchain struct {
 	releases map[string]github.Release
 }
 
-// Version is one published version of a toolchain and what its image
-// declares.
+// Version is the release metadata for one published version of a toolchain.
 type Version struct {
 	Version     string     `json:"version"`
 	Image       string     `json:"image"`
 	PublishedAt *time.Time `json:"publishedAt,omitempty"`
 	ReleaseURL  string     `json:"releaseURL,omitempty"`
-	// Harnesses and Tools are what the version's Dockerfile labels the
-	// image with.
-	Harnesses []string `json:"harnesses,omitempty"`
-	Tools     []Tool   `json:"tools"`
-	// Unreadable says why the version's Dockerfile, and so its tools, could
-	// not be read.
-	Unreadable string `json:"unreadable,omitempty"`
 	// Deprecated is set on a deprecated version.
 	Deprecated *Deprecated `json:"deprecated,omitempty"`
 }
@@ -141,11 +125,14 @@ type ListOptions struct {
 }
 
 // List returns the published toolchains of the offered sources, sorted by
-// name and source, each with its versions and their tools. A deprecated
+// name and source, each with its versions and image references. A deprecated
 // toolchain or version is not offered, so it is left out unless
 // opts.Deprecated asks for it.
 func (c *Catalog) List(ctx context.Context, opts ListOptions) (ListResult, error) {
 	res, err := c.published(ctx, opts.Source, strings.TrimSpace(opts.Name))
+	if res.Toolchains == nil {
+		res.Toolchains = []Toolchain{}
+	}
 	if err != nil || res.Status != "" {
 		return res.ListResult, err
 	}
@@ -158,9 +145,8 @@ func (c *Catalog) List(ctx context.Context, opts ListOptions) (ListResult, error
 		}
 		res.Toolchains = offered
 	}
-	c.declareAll(ctx, res.Toolchains)
 	for i := range res.Toolchains {
-		c.watch(ctx, &res.Toolchains[i])
+		c.markOutdated(ctx, &res.Toolchains[i])
 	}
 	res.Message = fmt.Sprintf("%d toolchains from %d sources", len(res.Toolchains), res.reached)
 	if len(res.Unreachable) > 0 {
@@ -180,13 +166,20 @@ type catalogRead struct {
 // of toolchain name when set, and marks the deprecated toolchains and
 // versions.
 func (c *Catalog) published(ctx context.Context, ref, name string) (catalogRead, error) {
-	offered, err := c.offered(ctx, ref)
-	if err != nil {
-		return catalogRead{}, err
+	if _, ok := identity.FromContext(ctx); !ok {
+		return catalogRead{}, errors.New("no caller")
 	}
 	token, ok := identity.Grant(ctx)
 	if !ok {
 		return catalogRead{ListResult: ListResult{Answer: c.grantRequired()}}, nil
+	}
+	return c.readPublished(ctx, token, ref, name)
+}
+
+func (c *Catalog) readPublished(ctx context.Context, token, ref, name string) (catalogRead, error) {
+	offered, err := c.offered(ctx, ref)
+	if err != nil {
+		return catalogRead{}, err
 	}
 	deprecations, err := c.deprecations(ctx)
 	if err != nil {
@@ -221,76 +214,6 @@ func (c *Catalog) published(ctx context.Context, ref, name string) (catalogRead,
 		return a.Source < b.Source
 	})
 	return res, nil
-}
-
-// declareAll fills in every listed version's harnesses and tools from its
-// released Dockerfile, read a few at a time.
-func (c *Catalog) declareAll(ctx context.Context, list []Toolchain) {
-	token, _ := identity.Grant(ctx)
-	sem := make(chan struct{}, maxConcurrentReads)
-	var wg sync.WaitGroup
-	for i := range list {
-		for j := range list[i].Published {
-			wg.Add(1)
-			sem <- struct{}{}
-			go func(t *Toolchain, v *Version) {
-				defer func() { <-sem; wg.Done() }()
-				d, err := c.declaration(ctx, token, t.Repository, t.Name, v.Version)
-				if err != nil {
-					v.Unreadable = err.Error()
-					return
-				}
-				v.Harnesses, v.Tools = d.Harnesses, d.Tools
-			}(&list[i], &list[i].Published[j])
-		}
-	}
-	wg.Wait()
-}
-
-// maxConcurrentReads bounds the Dockerfiles one list reads at once.
-const maxConcurrentReads = 8
-
-// declaration is what the toolchain's Dockerfile at a released version
-// declares.
-func (c *Catalog) declaration(ctx context.Context, token, repository, name, version string) (Declaration, error) {
-	r, err := c.release(ctx, token, repository, name, version)
-	return r.Declaration, err
-}
-
-// released is what a released Dockerfile declares and, for one the manager
-// wrote, its spec.
-type released struct {
-	Declaration
-	spec *toolchain.Spec
-}
-
-// release reads the toolchain's Dockerfile at a released version, once per
-// tag.
-func (c *Catalog) release(ctx context.Context, token, repository, name, version string) (released, error) {
-	tag := name + "/" + version
-	key := repository + "@" + tag
-	if r, ok := c.declarations.Load(key); ok {
-		return r.(released), nil
-	}
-	dockerfile, err := c.GitHub.File(ctx, token, repository, dockerfilePath(name), tag)
-	if err != nil {
-		return released{}, fmt.Errorf("read %s at %s: %w", dockerfilePath(name), tag, err)
-	}
-	r := c.remember(key, dockerfile)
-	return r, nil
-}
-
-// remember caches what a released Dockerfile declares under key.
-func (c *Catalog) remember(key string, dockerfile []byte) released {
-	r := released{Declaration: Declare(dockerfile)}
-	if r.Tools == nil {
-		r.Tools = []Tool{}
-	}
-	if spec, err := toolchain.Read(dockerfile); err == nil {
-		r.spec = &spec
-	}
-	c.declarations.Store(key, r)
-	return r
 }
 
 func dockerfilePath(name string) string { return "toolchains/" + name + "/Dockerfile" }
@@ -339,8 +262,7 @@ func (c *Catalog) Describe(ctx context.Context, name, ref, version string) (Desc
 		return DescribeResult{}, fmt.Errorf("read %s at %s in %s: %w", path, tag, t.Repository, err)
 	}
 	_, readErr := toolchain.Read(dockerfile)
-	c.remember(t.Repository+"@"+tag, dockerfile)
-	c.watch(ctx, &t)
+	c.markOutdated(ctx, &t)
 	d := &Description{
 		Toolchain:   t,
 		Declaration: Declare(dockerfile),
@@ -456,7 +378,7 @@ func published(s sources.Source, releases []github.Release) []Toolchain {
 // image declares.
 func (t Toolchain) version(version string) Version {
 	r := t.releases[version]
-	v := Version{Version: version, Image: t.registry + "/" + t.Name + ":" + strings.TrimPrefix(version, "v"), ReleaseURL: r.HTMLURL, Tools: []Tool{}}
+	v := Version{Version: version, Image: t.registry + "/" + t.Name + ":" + strings.TrimPrefix(version, "v"), ReleaseURL: r.HTMLURL}
 	if !r.PublishedAt.IsZero() {
 		p := r.PublishedAt.UTC()
 		v.PublishedAt = &p

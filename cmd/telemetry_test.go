@@ -2,9 +2,11 @@ package cmd
 
 import (
 	"context"
+	"encoding/hex"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
@@ -14,6 +16,48 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/stretchr/testify/require"
 )
+
+func TestTracesUseOTLPHTTP(t *testing.T) {
+	type export struct {
+		path, contentType string
+		payload           []byte
+	}
+	exports := make(chan export, 1)
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		payload, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		exports <- export{path: r.URL.Path, contentType: r.Header.Get("Content-Type"), payload: payload}
+		w.Header().Set("Content-Type", "application/x-protobuf")
+	}))
+	defer collector.Close()
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", collector.URL)
+	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+	t.Setenv("OTEL_TRACES_EXPORTER", "otlp")
+	t.Setenv("OTEL_METRICS_EXPORTER", "none")
+	flushTelemetry, err := initTelemetry(t.Context())
+	require.NoError(t, err)
+
+	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/mcp", nil)
+	request.Header.Set("traceparent", "00-"+traceID+"-00f067aa0ba902b7-01")
+	traced(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})).ServeHTTP(httptest.NewRecorder(), request)
+	flushTelemetry()
+
+	select {
+	case got := <-exports:
+		require.Equal(t, "/v1/traces", got.path)
+		require.Equal(t, "application/x-protobuf", got.contentType)
+		traceBytes, err := hex.DecodeString(traceID)
+		require.NoError(t, err)
+		require.Contains(t, string(got.payload), string(traceBytes))
+	default:
+		t.Fatal("collector received no OTLP/HTTP request")
+	}
+}
 
 func freePort(t *testing.T) int {
 	t.Helper()

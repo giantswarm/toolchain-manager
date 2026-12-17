@@ -30,8 +30,9 @@ const (
 
 // fakeDex signs ID tokens with one RSA key served as a JWKS over TLS.
 type fakeDex struct {
-	issuer oauthserver.TrustedIssuer
-	signer jose.Signer
+	issuer       oauthserver.TrustedIssuer
+	signer       jose.Signer
+	accessSigner jose.Signer
 }
 
 func newFakeDex(t *testing.T) *fakeDex {
@@ -48,13 +49,16 @@ func newFakeDex(t *testing.T) *fakeDex {
 	pool.AddCert(srv.Certificate())
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: jose.JSONWebKey{Key: key, KeyID: "k", Algorithm: "RS256", Use: "sig"}}, nil)
 	require.NoError(t, err)
+	accessSigner, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: jose.JSONWebKey{Key: key, KeyID: "k", Algorithm: "RS256", Use: "sig"}}, (&jose.SignerOptions{}).WithType("at+jwt"))
+	require.NoError(t, err)
 	return &fakeDex{
 		issuer: oauthserver.TrustedIssuer{
 			Issuer: testDexIssuer, JwksURL: srv.URL, AllowedAudiences: []string{"muster"},
 			AcceptedTypHeaders: []string{"", "JWT"}, OpenIDProvider: true, RootCAs: pool,
 			AllowPrivateIPJWKS: true, //nolint:staticcheck // the JWKS server is on loopback, which a host list does not lift
 		},
-		signer: signer,
+		signer:       signer,
+		accessSigner: accessSigner,
 	}
 }
 
@@ -82,9 +86,10 @@ func newTestGuard(t *testing.T, dex *fakeDex, cfg AuthConfig) *Guard {
 		_, _ = w.Write([]byte(`{"login":"octocat"}`))
 	}))
 	t.Cleanup(gh.Close)
+	strict := cfg.Settings.Server != nil && cfg.Settings.Server.RequireResourceAccessTokens
 	cfg.Settings = oauthconfig.Settings{
 		Server: &oauthserver.Config{
-			Issuer: testResource, DisableAuthorizationServer: true,
+			Issuer: testResource, DisableAuthorizationServer: true, RequireResourceAccessTokens: strict,
 			ResourceMetadataByPath: map[string]oauthserver.ProtectedResourceConfig{
 				"/": {ResourceIdentifier: testResource, AuthorizationServers: []string{testDexIssuer}},
 			},
@@ -99,20 +104,52 @@ func newTestGuard(t *testing.T, dex *fakeDex, cfg AuthConfig) *Guard {
 	return g
 }
 
+func TestGuardAcceptsResourceAccessToken(t *testing.T) {
+	issuer := newFakeDex(t)
+	issuer.issuer.OpenIDProvider = false
+	issuer.issuer.AllowedAudiences = []string{testResource}
+	issuer.issuer.AcceptedTypHeaders = []string{"at+jwt"}
+	guard := newTestGuard(t, issuer, AuthConfig{
+		Settings: oauthconfig.Settings{Server: &oauthserver.Config{RequireResourceAccessTokens: true}},
+	})
+	for _, test := range []struct {
+		audience string
+		status   int
+	}{
+		{testResource, http.StatusOK},
+		{"https://another-resource.test.example", http.StatusUnauthorized},
+	} {
+		now := time.Now()
+		token, err := josejwt.Signed(issuer.accessSigner).Claims(map[string]any{
+			"sub": "s1", "iss": testDexIssuer, "aud": test.audience,
+			"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(), "jti": "token-1", "client_id": "test-client",
+		}).Serialize()
+		require.NoError(t, err)
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/mcp", nil)
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		var got seen
+		protect(guard, &got).ServeHTTP(response, request)
+		require.Equal(t, test.status, response.Code, response.Body.String())
+		if test.status == http.StatusOK {
+			require.Equal(t, "s1", got.caller)
+		}
+	}
+}
+
 type seen struct {
 	caller, grant, client string
-	idToken, header       bool
+	header                bool
 	issuer                bool
 }
 
-func protect(g *Guard, got *seen, bearer *string) http.Handler {
+func protect(g *Guard, got *seen) http.Handler {
 	return g.Protect(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		id, _ := identity.FromContext(r.Context())
 		grant, _ := identity.Grant(r.Context())
-		token, _ := identity.IDToken(r.Context())
 		*got = seen{
-			caller: id.String(), grant: grant, client: id.ClientID, idToken: token != "" && token == *bearer,
-			header: r.Header.Get("X-Muster-Grant-github") != "" || r.Header.Get(IDTokenHeader) != "", issuer: id.Issuer == testDexIssuer,
+			caller: id.String(), grant: grant, client: id.ClientID,
+			header: r.Header.Get("Authorization") != "" || r.Header.Get("X-Muster-Grant-github") != "" || r.Header.Get(IDTokenHeader) != "", issuer: id.Issuer == testDexIssuer,
 		}
 	}))
 }
@@ -121,9 +158,8 @@ func TestGuard(t *testing.T) {
 	dex := newFakeDex(t)
 	g := newTestGuard(t, dex, AuthConfig{GrantApp: "github"})
 	var got seen
-	var bearer string
-	h := protect(g, &got, &bearer)
-	caller := seen{caller: "admin@lab.local", idToken: true, issuer: true}
+	h := protect(g, &got)
+	caller := seen{caller: "admin@lab.local", issuer: true}
 	granted := caller
 	granted.grant = "good"
 
@@ -140,7 +176,7 @@ func TestGuard(t *testing.T) {
 		"refused grant":    {bearer: dex.token(t, "muster"), grant: "revoked", code: http.StatusOK, want: caller},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, bearer = seen{}, tc.bearer
+			got = seen{}
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/mcp", nil)
 			if tc.bearer != "" {
 				r.Header.Set("Authorization", "Bearer "+tc.bearer)
@@ -163,8 +199,7 @@ func TestGuardPinned(t *testing.T) {
 	dex := newFakeDex(t)
 	g := newTestGuard(t, dex, AuthConfig{Pinned: true})
 	var got seen
-	var bearer string
-	h := protect(g, &got, &bearer)
+	h := protect(g, &got)
 	for name, tc := range map[string]struct {
 		appToken, idToken string
 		code              int
@@ -175,7 +210,7 @@ func TestGuardPinned(t *testing.T) {
 		"App token refused":       {appToken: "revoked", idToken: dex.token(t, "muster"), code: http.StatusUnauthorized},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, bearer = seen{}, tc.idToken
+			got = seen{}
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/mcp", nil)
 			if tc.appToken != "" {
 				r.Header.Set("Authorization", "bearer "+tc.appToken)
@@ -187,7 +222,7 @@ func TestGuardPinned(t *testing.T) {
 			h.ServeHTTP(w, r)
 			require.Equal(t, tc.code, w.Code, w.Body.String())
 			if tc.code == http.StatusOK {
-				require.Equal(t, seen{caller: "admin@lab.local", grant: "good", idToken: true, issuer: true}, got)
+				require.Equal(t, seen{caller: "admin@lab.local", grant: "good", issuer: true}, got)
 			}
 		})
 	}

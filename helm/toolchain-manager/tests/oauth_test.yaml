@@ -150,35 +150,6 @@ tests:
         failedTemplate:
           errorPattern: "oauth.resourceServer.authorizationServers names no issuer"
 
-  - it: prefers oauth.requestStateSecret over the deprecated auth.requestStateSecret
-    set:
-      global:
-        domain: example.com
-      auth:
-        dex:
-          issuerURL: https://dex.example.com
-        trustedAudiences: [muster]
-        requestStateSecret: {name: old, key: key}
-      oauth:
-        requestStateSecret: {name: new, key: k}
-    asserts:
-      - template: templates/deployment.yaml
-        contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: OAUTH_REQUEST_STATE_KEY_FILE
-            value: /etc/toolchain-manager/request-state/k
-      - template: templates/deployment.yaml
-        contains:
-          path: spec.template.spec.volumes
-          content:
-            name: request-state
-            secret:
-              secretName: new
-              items:
-                - key: k
-                  path: k
-
   - it: renders the allowed hosts and trusted origins
     set:
       mcp:

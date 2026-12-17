@@ -172,7 +172,7 @@ func (m *Manager) list(ctx context.Context) ([]Source, error) {
 // Offered returns the sources whose toolchains are offered: the configured
 // ones and the approved added ones, in List's order.
 func (m *Manager) Offered(ctx context.Context) ([]Source, error) {
-	list, err := m.List(ctx)
+	list, err := m.list(ctx)
 	if err != nil {
 		return nil, err
 	}

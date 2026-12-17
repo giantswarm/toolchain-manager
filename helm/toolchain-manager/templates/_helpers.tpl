@@ -116,7 +116,6 @@ oauth.* layout, else from the deprecated auth.* key it replaces:
   issuer                oauth.authorizationServer.issuer, else
                         https://<name>.<global.domain>, else the render fails
   resource              oauth.resourceServer.resource
-  requestState          oauth.requestStateSecret, else auth.requestStateSecret
 mounts lists the CA Secrets to mount, each {volume, dir, secret, key}.
 */}}
 {{- define "toolchain-manager.oauth" -}}
@@ -170,7 +169,6 @@ mounts lists the CA Secrets to mount, each {volume, dir, secret, key}.
 {{- $_ = set $r "insecure" (and (hasPrefix "http://" $issuer) (not (has $host (list "localhost" "127.0.0.1" "::1")))) -}}
 {{- $_ = set $r "resource" $rs.resource -}}
 {{- end -}}
-{{- $_ = set $r "requestState" (ternary $o.requestStateSecret .Values.auth.requestStateSecret (ne $o.requestStateSecret.name "")) -}}
 {{- toJson $r -}}
 {{- end -}}
 

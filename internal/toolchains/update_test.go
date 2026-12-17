@@ -200,7 +200,10 @@ func TestListAndDescribeCarryTheOutdatedMark(t *testing.T) {
 	if err != nil || len(list.Toolchains) != 1 || list.Toolchains[0].Outdated != nil {
 		t.Fatalf("list before a check = %+v, %v", list, err)
 	}
-	c.Updates.Round(context.Background())
+	if err := c.refreshUpdates(t.Context(), "grant"); err != nil {
+		t.Fatal(err)
+	}
+	c.Updates.Round(t.Context())
 	list, err = c.List(ctx, ListOptions{Name: "lint"})
 	if err != nil {
 		t.Fatal(err)

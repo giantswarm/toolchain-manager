@@ -87,14 +87,7 @@ oauth:
     # `https://<name>.<global.domain>`; with neither set, a trusted issuer
     # fails the render.
     issuer: ""
-  # -- Existing Secret in the release namespace with the 32-byte key (base64
-  # or hex) that seals the requestState of a URL interaction relayed to the
-  # tool's caller as URL mode elicitation, mounted as
-  # `OAUTH_REQUEST_STATE_KEY_FILE`; `previousKey` names the Secret's key
-  # holding the key before a rotation, mounted as
-  # `OAUTH_REQUEST_STATE_PREVIOUS_KEY_FILE`. Each server has its own key.
-  # Empty name uses the deprecated `auth.requestStateSecret`; with neither, a
-  # URL interaction is answered as a tool error naming its URL.
+  # -- Deprecated. The server no longer calls other MCP tools.
   requestStateSecret:
     name: ""
     key: key
@@ -118,7 +111,7 @@ auth:
   # -- Deprecated: the `audiences` of an `oauth.resourceServer.trustedIssuers`
   # entry. Together with `muster.mcpServer.auth.requiredAudiences`.
   trustedAudiences: []
-  # -- Deprecated: use `oauth.requestStateSecret`.
+  # -- Deprecated. The server no longer calls other MCP tools.
   requestStateSecret:
     name: ""
     key: key
@@ -154,6 +147,11 @@ github:
   appInstallURL: ""
 
 updates:
+  # -- Optional Secret with a read-only GitHub token for background discovery
+  # of private toolchain repositories. Public sources need no credential.
+  githubTokenSecretRef:
+    name: ""
+    key: token
   # -- How often the background job checks the pins of the toolchains the
   # manager wrote and marks the outdated ones (Go duration); 0 serves no
   # `update_toolchain` and no outdated mark.
@@ -177,12 +175,10 @@ crds:
   install: true
 
 muster:
-  # -- muster's MCP endpoint, where `deprecate_toolchain` asks agent-manager,
-  # as the person, which agents and Sessions use a toolchain. Rendered with
-  # `agentManagerToolsPrefix`; either empty serves no `deprecate_toolchain`.
-  mcpUrl: http://muster.agent-platform.svc.cluster.local:8090/mcp
-  # -- agent-manager's tool prefix in muster.
-  agentManagerToolsPrefix: x_agent-manager_
+  # -- Deprecated. No outbound MCP endpoint is configured.
+  mcpUrl: ""
+  # -- Deprecated. No outbound tool prefix is configured.
+  agentManagerToolsPrefix: ""
   mcpServer:
     # -- Register this server with muster: an `MCPServer` in the release
     # namespace, its tools `x_<name>_<tool>`. Needs a trusted issuer
@@ -256,11 +252,11 @@ muster:
 observability:
   otel:
     # -- OTLP endpoint traces are exported to, e.g.
-    # `http://otlp-gateway.kube-system.svc:4317`. Empty exports nothing; the
+    # `http://otlp-gateway.kube-system.svc:4318`. Empty exports nothing; the
     # W3C propagator still carries an inbound traceparent.
     endpoint: ""
     # -- OTLP protocol.
-    protocol: grpc  # @schema enum: [grpc, http/protobuf]
+    protocol: http/protobuf  # @schema enum: [grpc, http/protobuf]
     # -- OTEL_EXPORTER_OTLP_HEADERS, e.g. `X-Scope-OrgID=giantswarm` for a
     # multi-tenant collector.
     headers: ""
