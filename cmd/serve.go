@@ -76,7 +76,7 @@ func newServeCommand() *cobra.Command {
 	c.Flags().StringVar(&o.listen, "listen", ":8080", "address to listen on")
 	c.Flags().StringVar(&o.mcpPath, "mcp-path", "/mcp", "path of the MCP endpoint")
 	c.Flags().StringVar(&o.alpineMirror, "alpine-mirror", "https://dl-cdn.alpinelinux.org/alpine", "Alpine mirror the package indexes are read from")
-	c.Flags().StringVar(&o.githubAPI, "github-api", "https://api.github.com", "GitHub API the release binaries are resolved through; GITHUB_TOKEN authenticates, when set")
+	c.Flags().StringVar(&o.githubAPI, "github-api", "https://api.github.com", "GitHub API used for repository and release metadata")
 	c.Flags().StringVar(&o.mountRoot, "mount-root", toolchain.DefaultMountRoot, "directory a Session mounts its toolchains under, each at <mount-root>/<name>")
 	c.Flags().StringVar(&o.dexIssuer, "dex-issuer-url", os.Getenv("DEX_ISSUER_URL"), "Deprecated: list Dex in OAUTH_TRUSTED_ISSUERS. Dex issuer whose ID tokens muster forwards as every call's bearer (DEX_ISSUER_URL)")
 	c.Flags().StringVar(&o.dexJWKSURL, "dex-jwks-url", "", "Deprecated: the jwksURI of the OAUTH_TRUSTED_ISSUERS entry. Where Dex's signing keys are fetched; default: <issuer>/keys")
@@ -125,7 +125,7 @@ func serve(ctx context.Context, o serveOptions) error {
 	svc := &api.Service{
 		Sources:       pkgSources,
 		Writer:        toolchain.Writer{Sources: pkgSources, MountRoot: o.mountRoot},
-		Binaries:      binaries.Resolver{API: o.githubAPI, Token: os.Getenv("GITHUB_TOKEN"), Client: downloads},
+		Binaries:      binaries.Resolver{API: o.githubAPI, Client: downloads},
 		DefaultSource: alpine.Name,
 	}
 
@@ -259,11 +259,12 @@ func (o serveOptions) kube() (client.Client, error) {
 // klaus-gateway when it is named.
 func (o serveOptions) updates(ctx context.Context, svc *api.Service, gh *github.Client, kube client.Client) {
 	updater := &updates.Updater{Packages: svc.Sources, Writer: svc.Writer, Binaries: svc.Binaries, GitHub: gh, Token: os.Getenv("GITHUB_TOKEN")}
-	watch := &updates.Watch{Updater: updater, Client: kube, Namespace: o.namespace, Name: o.updatesConfigMap, Interval: o.updatesInterval}
+	watch := &updates.Watch{Updater: updater, Client: kube, Namespace: o.namespace, Name: o.updatesConfigMap}
 	svc.Toolchains.Updater, svc.Toolchains.Updates = updater, watch
 	if o.gatewayURL != "" {
-		watch.Notifier = &gateway.Client{URL: o.gatewayURL, TokenFile: o.gatewayTokenFile}
+		watch.Notifier = &gateway.Client{URL: o.gatewayURL, TokenFile: o.gatewayTokenFile, HTTP: &http.Client{
+			Timeout: 20 * time.Second, Transport: otelhttp.NewTransport(http.DefaultTransport),
+		}}
 	}
-	go watch.Run(ctx)
 	go svc.Toolchains.RunUpdateDiscovery(ctx, os.Getenv("TOOLCHAIN_UPDATES_GITHUB_TOKEN"), o.updatesInterval)
 }

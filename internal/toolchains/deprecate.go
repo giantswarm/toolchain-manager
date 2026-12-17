@@ -122,8 +122,19 @@ func (c *Catalog) Deprecate(ctx context.Context, in DeprecateInput) (DeprecateRe
 			Reason: strings.TrimSpace(in.Reason), DeprecatedBy: id.String(),
 		},
 	}
-	if err := c.Sources.Client.Create(ctx, dep); err != nil && !apierrors.IsAlreadyExists(err) {
-		return DeprecateResult{}, fmt.Errorf("deprecate %s: %w", what, err)
+	if err := c.Sources.Client.Create(ctx, dep); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			return DeprecateResult{}, fmt.Errorf("deprecate %s: %w", what, err)
+		}
+		if err := c.Sources.Client.Get(ctx, key, &existing.ToolchainDeprecation); err != nil {
+			return DeprecateResult{}, fmt.Errorf("read concurrent deprecation of %s: %w", what, err)
+		}
+		if !existing.matches(t.Repository, t.Name, version) {
+			return DeprecateResult{}, fmt.Errorf("deprecation %s records another toolchain or version", key.Name)
+		}
+		res.Deprecated = true
+		res.Message = fmt.Sprintf("%s of %s is deprecated already, by %s", what, t.Repository, existing.Spec.DeprecatedBy)
+		return res, nil
 	}
 	res.Deprecated, res.Changed = true, true
 	res.Message = fmt.Sprintf("deprecated %s of %s for new sessions; existing sessions retain their image", what, t.Repository)

@@ -52,3 +52,31 @@ func TestReleasesRevalidatesTheCallersGrant(t *testing.T) {
 	require.ErrorIs(t, err, ErrRefused)
 	require.Empty(t, denied)
 }
+
+func TestReleasePageDoesNotRetainValidatorAfterNoStore(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch requests.Add(1) {
+		case 2:
+			if r.Header.Get("If-None-Match") != `"first"` {
+				t.Error("release page was not revalidated")
+			}
+			w.Header().Set("Cache-Control", "private, no-store")
+			w.WriteHeader(http.StatusNotModified)
+		default:
+			if r.Header.Get("If-None-Match") != "" {
+				t.Error("release page kept a validator after no-store")
+			}
+			w.Header().Set("ETag", `"first"`)
+			_, _ = w.Write([]byte(`[{"tag_name":"helm/v1.0.0"}]`))
+		}
+	}))
+	defer server.Close()
+	client := &Client{API: server.URL, HTTP: server.Client()}
+
+	for range 3 {
+		releases, err := client.Releases(t.Context(), "grant", "owner/repository")
+		require.NoError(t, err)
+		require.Len(t, releases, 1)
+	}
+}

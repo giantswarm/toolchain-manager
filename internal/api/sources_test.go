@@ -143,6 +143,11 @@ func TestSourceToolsAnswerAsTheCaller(t *testing.T) {
 		require.Len(t, result.Toolchains, 1)
 		require.Len(t, result.Toolchains[0].Published, 2)
 		require.Equal(t, "registry.acme.io/toolchains/jq:0.2.0", result.Toolchains[0].Published[0].Image)
+		callAs(t, wireClient, t.Context(), ToolListToolchains, map[string]any{"names": []string{"jq", "missing"}}, &result)
+		require.Len(t, result.Toolchains, 1)
+		require.Equal(t, "jq", result.Toolchains[0].Name)
+		callAs(t, wireClient, t.Context(), ToolListToolchains, map[string]any{"names": []string{"missing"}}, &result)
+		require.Empty(t, result.Toolchains)
 	})
 
 	var removed sources.Source

@@ -40,6 +40,7 @@ func addToolchainTools(s *mcpserver.MCPServer, c *toolchains.Catalog) {
 		mcp.WithOutputSchema[toolchains.ListResult](),
 		mcp.WithDescription("Read-only. List the toolchains the installation offers: every toolchain an offered source (list_sources) has published, which its CI does only once it keeps the toolchain contract, and nobody deprecated. Each with its source, the newest offered version with its image <registry>/<name>:X.Y.Z, its published versions (newest first) and under published each of them with its image, when it was published, and its release link. agent-manager's start_session takes a toolchain at any version listed here, the newest when none is named, and refuses any other. A source your sign-in does not reach is listed under unreachable. Answers status grant_required while you have not granted the toolchain-manager's GitHub App in muster."),
 		mcp.WithString("name", mcp.Description("Only this toolchain")),
+		mcp.WithArray("names", mcp.WithStringItems(), mcp.Description("Only these toolchains. Omit to list all names. Use either name or names.")),
 		mcp.WithBoolean("deprecated", mcp.Description("List the deprecated toolchains and versions too, marked deprecated (default false)")),
 		source,
 	}, hints...)...), t.list)
@@ -101,8 +102,20 @@ func addToolchainTools(s *mcpserver.MCPServer, c *toolchains.Catalog) {
 type toolchainTools struct{ c *toolchains.Catalog }
 
 func (t *toolchainTools) list(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	name := req.GetString("name", "")
+	var names []string
+	if _, hasNames := req.GetArguments()["names"]; hasNames {
+		var err error
+		names, err = req.RequireStringSlice("names")
+		if err != nil || len(names) == 0 {
+			return mcp.NewToolResultError("names must contain at least one toolchain name"), nil
+		}
+		if name != "" {
+			return mcp.NewToolResultError("use either name or names"), nil
+		}
+	}
 	res, err := t.c.List(ctx, toolchains.ListOptions{
-		Source: req.GetString("source", ""), Name: req.GetString("name", ""), Deprecated: req.GetBool("deprecated", false),
+		Source: req.GetString("source", ""), Name: name, Names: names, Deprecated: req.GetBool("deprecated", false),
 	})
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil

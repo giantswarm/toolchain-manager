@@ -9,6 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
+
 	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/identity"
 	"github.com/giantswarm/toolchain-manager/internal/sources"
@@ -39,9 +42,13 @@ func (c *Catalog) RunUpdateDiscovery(ctx context.Context, token string, interval
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		if err := c.refreshUpdates(ctx, token); err != nil && ctx.Err() == nil {
-			slog.WarnContext(ctx, "discover toolchain updates", "error", err)
+		roundContext, span := otel.Tracer("toolchain-manager").Start(ctx, "check toolchain updates")
+		if err := c.checkUpdates(roundContext, token); err != nil && ctx.Err() == nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "toolchain update check failed")
+			slog.WarnContext(roundContext, "check toolchain updates", "error", err)
 		}
+		span.End()
 		select {
 		case <-ctx.Done():
 			return
@@ -50,8 +57,8 @@ func (c *Catalog) RunUpdateDiscovery(ctx context.Context, token string, interval
 	}
 }
 
-func (c *Catalog) refreshUpdates(ctx context.Context, token string) error {
-	list, err := c.readPublished(ctx, token, "", "")
+func (c *Catalog) checkUpdates(ctx context.Context, token string) error {
+	list, err := c.readPublished(ctx, token, "")
 	if err != nil {
 		return err
 	}
@@ -62,6 +69,7 @@ func (c *Catalog) refreshUpdates(ctx context.Context, token string) error {
 	for _, source := range list.Unreachable {
 		failures = append(failures, fmt.Errorf("%s: %s", source.Repository, source.Reason))
 	}
+	active := make(map[string]bool, len(list.Toolchains))
 	for _, entry := range list.Toolchains {
 		newest, offered := entry.offered()
 		if !offered {
@@ -71,7 +79,9 @@ func (c *Catalog) refreshUpdates(ctx context.Context, token string) error {
 			Source: newest.Source, Repository: newest.Repository, Toolchain: newest.Name,
 			Version: newest.Version, ReleaseURL: newest.ReleaseURL, Team: newest.team, SlackChannel: newest.channel,
 		}
-		if c.Updates.Observes(ctx, watched) {
+		key := updates.Key(newest.Repository, newest.Name)
+		if c.Updates.IsCurrent(ctx, watched) {
+			active[key] = true
 			continue
 		}
 		tag := newest.Name + "/" + newest.Version
@@ -84,7 +94,9 @@ func (c *Catalog) refreshUpdates(ctx context.Context, token string) error {
 			watched.Spec = &spec
 		}
 		c.Updates.Observe(ctx, watched)
+		active[key] = true
 	}
+	c.Updates.Round(ctx, active)
 	return errors.Join(failures...)
 }
 
@@ -150,7 +162,9 @@ func (c *Catalog) Update(ctx context.Context, ref, name string, only []string) (
 	if err != nil {
 		return UpdateResult{}, err
 	}
-	plan, err := c.Updater.Plan(ctx, spec, only)
+	updater := *c.Updater
+	updater.Token = token
+	plan, err := updater.Plan(ctx, spec, only)
 	if errors.Is(err, updates.ErrUpToDate) {
 		return UpdateResult{Answer: Answer{Message: fmt.Sprintf("toolchain %s %s is %v", t.Name, t.Version, err)}}, nil
 	}

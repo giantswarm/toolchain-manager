@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -94,9 +95,10 @@ type Deprecated struct {
 
 // Unreachable is an offered source whose toolchains could not be read.
 type Unreachable struct {
-	Source     string `json:"source"`
-	Repository string `json:"repository"`
-	Reason     string `json:"reason"`
+	Source       string `json:"source"`
+	Repository   string `json:"repository"`
+	Reason       string `json:"reason"`
+	Inaccessible bool   `json:"inaccessible,omitempty"`
 }
 
 // Answer is what a tool answers when it cannot read without the person:
@@ -119,7 +121,8 @@ type ListOptions struct {
 	// Source is one source's name or repository.
 	Source string
 	// Name is one toolchain's name.
-	Name string
+	Name  string
+	Names []string
 	// Deprecated lists the deprecated toolchains and versions too, marked.
 	Deprecated bool
 }
@@ -129,7 +132,11 @@ type ListOptions struct {
 // toolchain or version is not offered, so it is left out unless
 // opts.Deprecated asks for it.
 func (c *Catalog) List(ctx context.Context, opts ListOptions) (ListResult, error) {
-	res, err := c.published(ctx, opts.Source, strings.TrimSpace(opts.Name))
+	names := opts.Names
+	if name := strings.TrimSpace(opts.Name); name != "" {
+		names = []string{name}
+	}
+	res, err := c.published(ctx, opts.Source, names...)
 	if res.Toolchains == nil {
 		res.Toolchains = []Toolchain{}
 	}
@@ -165,7 +172,7 @@ type catalogRead struct {
 // published reads the offered sources' releases, the ones of source ref or
 // of toolchain name when set, and marks the deprecated toolchains and
 // versions.
-func (c *Catalog) published(ctx context.Context, ref, name string) (catalogRead, error) {
+func (c *Catalog) published(ctx context.Context, ref string, names ...string) (catalogRead, error) {
 	if _, ok := identity.FromContext(ctx); !ok {
 		return catalogRead{}, errors.New("no caller")
 	}
@@ -173,10 +180,10 @@ func (c *Catalog) published(ctx context.Context, ref, name string) (catalogRead,
 	if !ok {
 		return catalogRead{ListResult: ListResult{Answer: c.grantRequired()}}, nil
 	}
-	return c.readPublished(ctx, token, ref, name)
+	return c.readPublished(ctx, token, ref, names...)
 }
 
-func (c *Catalog) readPublished(ctx context.Context, token, ref, name string) (catalogRead, error) {
+func (c *Catalog) readPublished(ctx context.Context, token, ref string, names ...string) (catalogRead, error) {
 	offered, err := c.offered(ctx, ref)
 	if err != nil {
 		return catalogRead{}, err
@@ -193,7 +200,7 @@ func (c *Catalog) readPublished(ctx context.Context, token, ref, name string) (c
 			return catalogRead{ListResult: ListResult{Answer: c.grantRequired()}}, nil
 		case errors.Is(err, github.ErrNotFound):
 			res.Unreachable = append(res.Unreachable, Unreachable{Source: s.Name, Repository: s.Repository,
-				Reason: "the toolchain-manager's GitHub App does not reach it with your sign-in: it is not installed there, or you have no access"})
+				Reason: "the toolchain-manager's GitHub App does not reach it with your sign-in: it is not installed there, or you have no access", Inaccessible: true})
 			continue
 		case err != nil:
 			res.Unreachable = append(res.Unreachable, Unreachable{Source: s.Name, Repository: s.Repository, Reason: err.Error()})
@@ -201,7 +208,7 @@ func (c *Catalog) readPublished(ctx context.Context, token, ref, name string) (c
 		}
 		res.reached++
 		for _, t := range published(s, releases) {
-			if name == "" || t.Name == name {
+			if len(names) == 0 || slices.Contains(names, t.Name) {
 				res.Toolchains = append(res.Toolchains, deprecations.mark(t))
 			}
 		}

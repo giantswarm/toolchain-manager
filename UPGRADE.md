@@ -12,6 +12,7 @@ renames each `Next` to its version.
 - `list_toolchains` returns release and image metadata. For tools and Harnesses, call `describe_toolchain` for the selected version.
 - Call agent-manager's `toolchain_users` separately for a usage preview. `deprecate_toolchain` requires confirmation and no longer needs the outbound Muster URL or tool prefix. The chart accepts the old values and ignores them.
 - Update discovery reads public sources anonymously. Configure a read-only `TOOLCHAIN_UPDATES_GITHUB_TOKEN` with access to private sources for background discovery.
+- Interactive `add_binary` downloads public release assets anonymously. `update_toolchain` checks GitHub release metadata with the caller's grant and uses public assets for the build. Private release assets require a separate build credential and publishing policy.
 - OTLP/HTTP Protobuf is now the chart default. Use your collector's OTLP/HTTP endpoint, usually port 4318. For an existing gRPC endpoint, set `observability.otel.protocol: grpc` explicitly.
 
 ## 0.6.0 — mcp-oauth resource server and chart values on the shared layout

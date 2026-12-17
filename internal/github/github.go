@@ -125,8 +125,8 @@ func (c *Client) Releases(ctx context.Context, token, repository string) ([]Rele
 }
 
 type releasePageKey struct {
-	grant [sha256.Size]byte
-	path  string
+	tokenHash [sha256.Size]byte
+	path      string
 }
 
 type releasePage struct {
@@ -137,7 +137,7 @@ type releasePage struct {
 const maxCachedReleasePages = 512
 
 func (c *Client) releasePage(ctx context.Context, token, path string) ([]Release, error) {
-	key := releasePageKey{grant: sha256.Sum256([]byte(token)), path: path}
+	key := releasePageKey{tokenHash: sha256.Sum256([]byte(token)), path: path}
 	c.releasesMu.Lock()
 	cached := c.releasePages[key]
 	c.releasesMu.Unlock()
@@ -147,7 +147,18 @@ func (c *Client) releasePage(ctx context.Context, token, path string) ([]Release
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	noStore := strings.Contains(strings.ToLower(resp.Header.Get("Cache-Control")), "no-store")
 	if resp.StatusCode == http.StatusNotModified {
+		c.releasesMu.Lock()
+		if current, ok := c.releasePages[key]; ok && current.etag == cached.etag {
+			if noStore {
+				delete(c.releasePages, key)
+			} else if etag := resp.Header.Get("ETag"); etag != "" {
+				current.etag = etag
+				c.releasePages[key] = current
+			}
+		}
+		c.releasesMu.Unlock()
 		return cached.releases, nil
 	}
 	var releases []Release
@@ -157,7 +168,7 @@ func (c *Client) releasePage(ctx context.Context, token, path string) ([]Release
 	etag := resp.Header.Get("ETag")
 	c.releasesMu.Lock()
 	defer c.releasesMu.Unlock()
-	if etag == "" || strings.Contains(strings.ToLower(resp.Header.Get("Cache-Control")), "no-store") {
+	if etag == "" || noStore {
 		delete(c.releasePages, key)
 		return releases, nil
 	}

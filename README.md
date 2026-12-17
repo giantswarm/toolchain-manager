@@ -16,11 +16,11 @@ A **toolchain** is a named set of tools (`go`, `node`) published as its own OCI 
 | `add_source` | Adds a GitHub repository the caller maintains, granted by the toolchain-manager's GitHub App, with its owning team's Slack channel |
 | `approve_source` | Approves an added source, as the installation's owner, once |
 | `remove_source` | Removes an added source, as the person who added it or an owner |
-| `list_toolchains` | Lists the toolchains the installation offers, each with its published versions (newest first), every version's image, Harnesses and tools; agent-manager's `start_session` takes any version it lists and refuses any other |
+| `list_toolchains` | Lists offered toolchains with their release versions and images. Use `names` to limit the result to the toolchains requested by a session. |
 | `describe_toolchain` | Describes a published toolchain at a version (the newest by default): its image, Harnesses, tools with their version commands, pinned packages and binaries, egress, and whether the manager wrote its Dockerfile |
 | `create_toolchain` | Opens a pull request, as the person, in an offered source that adds a toolchain: the Dockerfile `add_packages` or `add_binary` returned, or a hand-written one, at `toolchains/<name>/Dockerfile` on the branch `toolchain/<name>` |
 | `toolchain_build_status` | Follows a toolchain's pull request: queued, checking, checked, then after the merge building, published (version, image, release) or failed with the failing job's log |
-| `deprecate_toolchain` | Takes a toolchain, or one version, out of the offered list, after naming the agents whose default toolchains name it and the Sessions that hold its digest; `restore` takes it back |
+| `deprecate_toolchain` | Takes a toolchain or one version out of the offered list. Read caller-visible usage with agent-manager before confirming. `restore` takes back a deprecation. |
 | `update_toolchain` | Opens a pull request, as the person, with new pins for a toolchain the manager wrote: every outdated package and binary, or those named; reviewed like any pull request of its source, it merges once the required reviews and checks pass |
 
 The package and Dockerfile tools return files and write to no repository; `create_toolchain` and `update_toolchain` write, as the person.
