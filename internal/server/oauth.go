@@ -1,9 +1,10 @@
 // Package server protects the MCP endpoint as an OAuth resource server
-// (mcp-oauth, its authorization server off): every call carries a bearer
-// token one of the trusted issuers signed, which mcp-oauth validates before
-// the tools act for its subject. The server holds the people's grants of the
-// toolchain-manager's GitHub App and serves the connect flow that asks for
-// them below its issuer.
+// (mcp-oauth): every call carries a bearer token one of the trusted issuers
+// signed, which mcp-oauth validates before the tools act for its subject. The
+// server holds the people's grants of the toolchain-manager's GitHub App and
+// serves the connect flow that asks for them below its issuer; the flow signs
+// the person in at the server's own authorization server, which is otherwise
+// off.
 //
 // For one release the shapes of muster's older registrations still work:
 // with provider Apps, muster attaches the person's App token in
@@ -42,7 +43,7 @@ const IDTokenHeader = "X-Muster-Id-Token" //nolint:gosec // G101: a header name,
 // Config configures the resource server.
 type Config struct {
 	// Settings is mcp-oauth's configuration, read from the OAUTH_* variables.
-	// The authorization server is off.
+	// The authorization server is needed only by GitHubGrants.
 	Settings oauthconfig.Settings
 	// MCPPath is the MCP endpoint's path, whose protected resource metadata
 	// is served at /.well-known/oauth-protected-resource<MCPPath>.
@@ -66,9 +67,6 @@ type OAuth struct {
 
 // NewOAuth builds mcp-oauth's resource server.
 func NewOAuth(cfg Config, log *slog.Logger) (*OAuth, error) {
-	if cfg.Settings.Server == nil || !cfg.Settings.Server.DisableAuthorizationServer {
-		return nil, errors.New("toolchain-manager runs no authorization server: set OAUTH_ENABLE_AUTHORIZATION_SERVER=false")
-	}
 	settings := cfg.Settings
 	settings.Logger = log
 	settings.ProtectedPaths = append(settings.ProtectedPaths, cfg.MCPPath)
@@ -92,7 +90,9 @@ type GitHubApp struct {
 }
 
 // GitHubGrants serves the connect flow of app on mux, below the server's
-// issuer, and returns the people's grants of it. Without a client ID it
+// issuer, and returns the people's grants of it. The connect flow signs the
+// person in at the server's own authorization server, so the settings need it
+// on. Without a client ID it
 // returns the grants of muster's deprecated token alone.
 func (o *OAuth) GitHubGrants(mux *http.ServeMux, app GitHubApp) (*githubgrant.Grants, error) {
 	if app.ClientID == "" {

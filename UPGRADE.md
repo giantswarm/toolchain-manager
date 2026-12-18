@@ -44,6 +44,18 @@ before the next release.
   without Valkey storage (`oauth.storage.type: valkey`)
   the grants live in each pod's memory: a restart or another replica asks
   again, and the install notes warn.
+- **The App's client needs the authorization server.** The connect flow signs
+  the person in at the manager's own authorization server, so the chart
+  refuses `github.oauth.client` unless `oauth.authorizationServer.enabled` is
+  `true`. Give it its own client at the OpenID Provider, for example a Dex
+  client `toolchain-manager` whose redirect URI is
+  `<oauth issuer>/oauth/callback`: set
+  `oauth.authorizationServer.openIDProvider.type` (`dex`), `issuer`,
+  `client.id` and `client.secretKeyRef` (or `global.identity`). With more than
+  one replica, set Valkey storage (`oauth.storage.type: valkey`,
+  `oauth.storage.valkey.address` and its credentials) so every replica reads
+  the grants. Without `github.oauth.client`, leave the authorization server
+  off.
 - **OAuth encryption key.** With a trusted issuer the pod always reads
   `OAUTH_ENCRYPTION_KEY_FILE`; the GitHub App's client needs it, since the
   grant, connect and request-state keys derive from it. Leave

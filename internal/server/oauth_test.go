@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,16 +46,30 @@ func encryptionKey(t *testing.T) string {
 	return base64.StdEncoding.EncodeToString(key)
 }
 
+// newOAuth builds the resource server with its authorization server off.
 func newOAuth(t *testing.T, idp *oauthtest.IdP, cfg Config) *OAuth {
 	t.Helper()
-	cfg.Settings = oauthtest.Settings(t, map[string]string{
-		"OAUTH_ISSUER":                      testResource,
-		"OAUTH_ENABLE_AUTHORIZATION_SERVER": "false",
-		"OAUTH_ENCRYPTION_KEY":              encryptionKey(t),
+	return newOAuthWithEnv(t, idp, cfg, map[string]string{"OAUTH_ENABLE_AUTHORIZATION_SERVER": "false"})
+}
+
+// newOAuthWithAuthorizationServer builds the server with its authorization
+// server on, signing people in at idp as Dex.
+func newOAuthWithAuthorizationServer(t *testing.T, idp *oauthtest.IdP, cfg Config) *OAuth {
+	t.Helper()
+	return newOAuthWithEnv(t, idp, cfg, idp.Env())
+}
+
+func newOAuthWithEnv(t *testing.T, idp *oauthtest.IdP, cfg Config, env map[string]string) *OAuth {
+	t.Helper()
+	maps.Copy(env, map[string]string{
+		"OAUTH_ISSUER":                             testResource,
+		"OAUTH_ENCRYPTION_KEY":                     encryptionKey(t),
+		"OAUTH_ENABLE_DYNAMIC_CLIENT_REGISTRATION": "false",
 		"OAUTH_TRUSTED_ISSUERS": idp.TrustedIssuers(t, []string{testAudience}, map[string]any{
 			"openIDProvider": true, "acceptedTypHeaders": []string{"", "JWT"}, "allowPrivateIPJWKSHosts": []string{oauthtest.IssuerHost},
 		}),
 	})
+	cfg.Settings = oauthtest.Settings(t, env)
 	if cfg.MCPPath == "" {
 		cfg.MCPPath = "/mcp"
 	}
@@ -168,7 +184,7 @@ func TestRegisterRoutes_ServesTheProtectedResourceMetadata(t *testing.T) {
 
 func TestGitHubGrants_ServesTheConnectFlowAndAsksForTheGrant(t *testing.T) {
 	idp := oauthtest.New(t)
-	o := newOAuth(t, idp, Config{})
+	o := newOAuthWithAuthorizationServer(t, idp, Config{})
 	secret := filepath.Join(t.TempDir(), "client-secret")
 	require.NoError(t, os.WriteFile(secret, []byte("app-secret\n"), 0o600))
 	mux := http.NewServeMux()
@@ -183,7 +199,11 @@ func TestGitHubGrants_ServesTheConnectFlowAndAsksForTheGrant(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, required.ConnectURL, nil))
-	require.NotEqual(t, http.StatusNotFound, rec.Code, "the connect URL is served")
+	require.Equal(t, http.StatusFound, rec.Code, "the connect URL signs the person in: %s", rec.Body)
+	signIn, err := url.Parse(rec.Header().Get("Location"))
+	require.NoError(t, err)
+	require.Equal(t, idp.Issuer+"/auth", signIn.Scheme+"://"+signIn.Host+signIn.Path)
+	require.Equal(t, oauthtest.ClientID, signIn.Query().Get("client_id"))
 
 	_, err = o.GitHubGrants(http.NewServeMux(), GitHubApp{ClientID: "Iv1.app", ClientSecretFile: filepath.Join(t.TempDir(), "missing")})
 	require.Error(t, err)

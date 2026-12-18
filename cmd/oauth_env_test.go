@@ -51,7 +51,7 @@ func TestOAuthEnvironmentVariablesWin(t *testing.T) {
 	set, deprecated, err := oauthEnvironment(o, lookupFrom(map[string]string{"OAUTH_TRUSTED_ISSUERS": `[{"issuer":"https://other"}]`}))
 	require.NoError(t, err)
 	require.False(t, deprecated)
-	require.Equal(t, map[string]string{"OAUTH_ENABLE_AUTHORIZATION_SERVER": "false"}, set)
+	require.Empty(t, set)
 
 	set, _, err = oauthEnvironment(o, lookupFrom(map[string]string{"OAUTH_ISSUER": "https://tm.example.com", "OAUTH_AUTHORIZATION_SERVERS": "https://dex.example.com"}))
 	require.NoError(t, err)
