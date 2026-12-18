@@ -41,6 +41,10 @@ import (
 	"github.com/giantswarm/toolchain-manager/internal/update"
 )
 
+// shutdownTimeout bounds the drain of the open requests, and then the release
+// of the OAuth storage, inside the pod's termination grace period.
+const shutdownTimeout = 10 * time.Second
+
 type serveOptions struct {
 	listen       string
 	mcpPath      string
@@ -145,7 +149,7 @@ func serve(ctx context.Context, o serveOptions) error {
 		return err
 	}
 	mux := http.NewServeMux()
-	mcpOptions := []mcpserver.ServerOption{toolMetrics()}
+	mcpOptions := []mcpserver.ServerOption{toolPolicy()}
 	var oauth *server.OAuth
 	if authenticated {
 		if oauth, err = server.NewOAuth(server.Config{
@@ -178,11 +182,12 @@ func serve(ctx context.Context, o serveOptions) error {
 		}
 	}
 	origins := httpx.OriginPolicyFromEnv()
-	var mcpHandler http.Handler = mcpserver.NewStreamableHTTPServer(api.NewMCPServer(svc, version, mcpOptions...),
+	streamable := mcpserver.NewStreamableHTTPServer(api.NewMCPServer(svc, version, mcpOptions...),
 		mcpserver.WithEndpointPath(o.mcpPath),
 		mcpserver.WithStateLess(true),
 		mcpserver.WithAllowedHosts(origins.AllowedHosts...),
 	)
+	var mcpHandler http.Handler = streamable
 	if oauth != nil {
 		mcpHandler = oauth.Protect(mcpHandler)
 	}
@@ -194,25 +199,27 @@ func serve(ctx context.Context, o serveOptions) error {
 	mux.Handle(o.mcpPath, http.MaxBytesHandler(mcpHandler, 1<<20))
 	probes := health.New()
 	probes.Mount(mux)
-	srv := &http.Server{Addr: o.listen, Handler: traced(mux), ReadHeaderTimeout: 10 * time.Second}
-
-	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
+	srv := &http.Server{
+		Addr:              o.listen,
+		Handler:           traced(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+		// No WriteTimeout: an MCP response stream outlives any fixed value.
+		IdleTimeout: 120 * time.Second,
+	}
+	// The readiness probe reaches /readyz over this listener, so the pod is
+	// ready only once it serves.
 	probes.SetReady(true)
-	slog.Info("serving", "listen", o.listen, "mcp", o.mcpPath, "version", version, "sources", svc.ToolchainSources != nil, "toolchains", svc.Toolchains != nil, "deprecation", svc.Toolchains != nil,
-		"updates", svc.Toolchains != nil && svc.Toolchains.Updater != nil, "slack", o.gatewayURL != "")
-	select {
-	case err := <-errc:
-		return err
-	case <-ctx.Done():
-	}
-	probes.SetReady(false)
-	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	slog.Info("serving", "listen", o.listen, "mcp", o.mcpPath, "version", version, "sources", svc.ToolchainSources != nil, "toolchains", svc.Toolchains != nil,
+		"updates", svc.Toolchains != nil && svc.Toolchains.Updater != nil, "githubGrants", o.appClientID != "", "slack", o.gatewayURL != "")
+	err = httpx.RunWithShutdown(ctx, srv, shutdownTimeout, func() context.Context { return context.WithoutCancel(ctx) }, func(drain context.Context) error {
+		probes.SetReady(false)
+		// An open MCP stream would hold the listener's drain.
+		mcpErr := streamable.Shutdown(drain)
+		return errors.Join(mcpErr, srv.Shutdown(drain))
+	})
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancel()
-	if err := srv.Shutdown(shutdown); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return oauth.Shutdown(shutdown)
+	return errors.Join(err, oauth.Shutdown(cleanup))
 }
 
 // sources builds the source keeper: the configured sources, the owners and

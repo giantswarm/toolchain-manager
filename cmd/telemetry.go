@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-toolkit/telemetry/metrics"
 	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	"github.com/giantswarm/mcp-toolkit/toolpolicy"
@@ -46,18 +47,33 @@ func flush(shutdown func(context.Context) error) {
 	_ = shutdown(ctx)
 }
 
-// toolMetrics records mcp_server_operation_duration_seconds per tool. The
-// deadline and result limit stay off: tool calls run as long as they did
-// before and return whole results.
-func toolMetrics() mcpserver.ServerOption {
-	return policymcpgo.New(toolpolicy.Options{Timeout: -1})
+// toolPolicy records mcp_server_operation_duration_seconds per tool and an
+// audit record of each call: the tool, its outcome and the validated caller's
+// issuer, subject and actor, never argument values or emails. The deadline and
+// result limit stay off: tool calls run as long as they did before and return
+// whole results.
+func toolPolicy() mcpserver.ServerOption {
+	return policymcpgo.New(toolpolicy.Options{Timeout: -1, Logger: slog.Default(), User: validatedUser})
 }
 
-// traced turns an inbound W3C traceparent into a server span per request.
+// validatedUser is the caller mcp-oauth validated, logged by its LogValue.
+func validatedUser(ctx context.Context) slog.LogValuer {
+	user, ok := handler.UserInfoFromContext(ctx)
+	if !ok || user == nil {
+		return nil
+	}
+	return user
+}
+
+// traced turns an inbound W3C traceparent into a server span per request,
+// the probes excepted.
 func traced(h http.Handler) http.Handler {
 	return otelhttp.NewHandler(h, "toolchain-manager",
 		otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
 			return r.Method + " " + r.URL.Path
+		}),
+		otelhttp.WithFilter(func(r *http.Request) bool {
+			return r.URL.Path != "/healthz" && r.URL.Path != "/readyz"
 		}),
 	)
 }
