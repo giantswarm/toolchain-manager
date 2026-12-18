@@ -3,10 +3,12 @@ package binaries
 import (
 	"context"
 	"testing"
+
+	"github.com/giantswarm/toolchain-manager/internal/github"
 )
 
 func TestResolveRefuses(t *testing.T) {
-	r := Resolver{API: "https://api.github.invalid"}
+	r := Resolver{Releases: &github.Client{API: "https://api.github.invalid"}}
 	for name, req := range map[string]Request{
 		"a path in the repository":  {Name: "x", Repository: "owner/../../user", Version: "v1", Asset: "x"},
 		"a path in the version":     {Name: "x", Repository: "owner/repo", Version: "v1/../../x", Asset: "x"},

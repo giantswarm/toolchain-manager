@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/giantswarm/mcp-oauth/handler"
+	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -79,7 +83,7 @@ func TestToolDurationsServedOnMetricsPort(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(flushTelemetry)
 
-	server := mcpserver.NewMCPServer("toolchain-manager", "test", toolMetrics())
+	server := mcpserver.NewMCPServer("toolchain-manager", "test", toolPolicy())
 	server.AddTool(mcp.NewTool("list_sources"), func(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return mcp.NewToolResultText("ok"), nil
 	})
@@ -110,4 +114,32 @@ func TestToolDurationsServedOnMetricsPort(t *testing.T) {
 	}, 5*time.Second, 50*time.Millisecond)
 	require.Contains(t, body, "mcp_server_operation_duration_seconds")
 	require.Contains(t, body, `gen_ai_tool_name="list_sources"`)
+}
+
+// TestToolCallAuditNamesTheCallerWithoutTheirEmail: the audit record of a
+// call carries the validated issuer and subject, never the email.
+func TestToolCallAuditNamesTheCallerWithoutTheirEmail(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	server := mcpserver.NewMCPServer("toolchain-manager", "test", toolPolicy())
+	server.AddTool(mcp.NewTool("list_sources"), func(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return mcp.NewToolResultText("ok"), nil
+	})
+	mcpClient, err := client.NewInProcessClient(server)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mcpClient.Close() })
+	_, err = mcpClient.Initialize(t.Context(), mcp.InitializeRequest{})
+	require.NoError(t, err)
+	request := mcp.CallToolRequest{}
+	request.Params.Name = "list_sources"
+	ctx := handler.ContextWithUserInfo(t.Context(), &providers.UserInfo{ID: "jane", Issuer: "https://dex.example", Email: "jane@example.com", EmailVerified: true})
+	_, err = mcpClient.CallTool(ctx, request)
+	require.NoError(t, err)
+
+	require.Contains(t, logs.String(), `"subject":"jane"`)
+	require.Contains(t, logs.String(), `"issuer":"https://dex.example"`)
+	require.NotContains(t, logs.String(), "jane@example.com")
 }

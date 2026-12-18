@@ -5,24 +5,16 @@ on ToolchainSources or ToolchainDeprecations here, so only an installation
 owner's approve_source records an approval (status), and only a person who
 can push to a source, or an owner, deprecates its toolchains. The background
 job keeps the toolchains' pin state in one ConfigMap. Nothing else is read or
-written.
+written. The ServiceAccount is helm-mcp-lib's (serviceaccount.yaml).
 */}}
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: {{ include "name" . }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "labels.common" . | nindent 4 }}
-automountServiceAccountToken: false
----
+{{- include "toolchain-manager.normalize" . }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ include "name" . }}
+  name: {{ include "helm-mcp-lib.fullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "labels.common" . | nindent 4 }}
+    {{- include "helm-mcp-lib.labels" . | nindent 4 }}
 rules:
   - apiGroups: [toolchain-manager.giantswarm.io]
     resources: [toolchainsources]
@@ -44,15 +36,15 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ include "name" . }}
+  name: {{ include "helm-mcp-lib.fullname" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "labels.common" . | nindent 4 }}
+    {{- include "helm-mcp-lib.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ include "name" . }}
+  name: {{ include "helm-mcp-lib.fullname" . }}
 subjects:
   - kind: ServiceAccount
-    name: {{ include "name" . }}
+    name: {{ include "helm-mcp-lib.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}

@@ -5,6 +5,6 @@
   // golden test and a written Dockerfile's checksum break.
   ignorePaths: [
     'internal/api/testdata/**',
-    'internal/source/template/**',
+    'internal/scaffold/template/**',
   ],
 }
