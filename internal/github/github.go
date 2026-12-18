@@ -10,6 +10,7 @@ package github
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -37,6 +39,9 @@ type Client struct {
 	// API is the API's base URL; empty is DefaultAPI.
 	API  string
 	HTTP *http.Client
+
+	releasesMu   sync.Mutex
+	releasePages map[releasePageKey]releasePage
 }
 
 // Permissions are the person's permissions on a repository.
@@ -107,8 +112,8 @@ func (c *Client) Releases(ctx context.Context, token, repository string) ([]Rele
 	}
 	var all []Release
 	for page := 1; page <= maxReleasePages; page++ {
-		var batch []Release
-		if err := c.get(ctx, token, fmt.Sprintf("%s/releases?per_page=100&page=%d", path, page), &batch); err != nil {
+		batch, err := c.releasePage(ctx, token, fmt.Sprintf("%s/releases?per_page=100&page=%d", path, page))
+		if err != nil {
 			return nil, err
 		}
 		all = append(all, batch...)
@@ -117,6 +122,61 @@ func (c *Client) Releases(ctx context.Context, token, repository string) ([]Rele
 		}
 	}
 	return all, nil
+}
+
+type releasePageKey struct {
+	tokenHash [sha256.Size]byte
+	path      string
+}
+
+type releasePage struct {
+	etag     string
+	releases []Release
+}
+
+const maxCachedReleasePages = 512
+
+func (c *Client) releasePage(ctx context.Context, token, path string) ([]Release, error) {
+	key := releasePageKey{tokenHash: sha256.Sum256([]byte(token)), path: path}
+	c.releasesMu.Lock()
+	cached := c.releasePages[key]
+	c.releasesMu.Unlock()
+
+	resp, err := c.doConditional(ctx, token, http.MethodGet, path, "application/vnd.github+json", nil, cached.etag)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	noStore := strings.Contains(strings.ToLower(resp.Header.Get("Cache-Control")), "no-store")
+	if resp.StatusCode == http.StatusNotModified {
+		c.releasesMu.Lock()
+		if current, ok := c.releasePages[key]; ok && current.etag == cached.etag {
+			if noStore {
+				delete(c.releasePages, key)
+			} else if etag := resp.Header.Get("ETag"); etag != "" {
+				current.etag = etag
+				c.releasePages[key] = current
+			}
+		}
+		c.releasesMu.Unlock()
+		return cached.releases, nil
+	}
+	var releases []Release
+	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
+		return nil, err
+	}
+	etag := resp.Header.Get("ETag")
+	c.releasesMu.Lock()
+	defer c.releasesMu.Unlock()
+	if etag == "" || noStore {
+		delete(c.releasePages, key)
+		return releases, nil
+	}
+	if c.releasePages == nil || len(c.releasePages) >= maxCachedReleasePages {
+		c.releasePages = make(map[releasePageKey]releasePage)
+	}
+	c.releasePages[key] = releasePage{etag: etag, releases: releases}
+	return releases, nil
 }
 
 // File reads a file of owner/name at ref (a branch, tag or commit) with the
@@ -173,6 +233,10 @@ func (c *Client) send(ctx context.Context, token, method, path string, in, out a
 // do sends method path, with in as its JSON body when set, and returns a
 // success's response, its body for the caller to close.
 func (c *Client) do(ctx context.Context, token, method, path, accept string, in any) (*http.Response, error) {
+	return c.doConditional(ctx, token, method, path, accept, in, "")
+}
+
+func (c *Client) doConditional(ctx context.Context, token, method, path, accept string, in any, etag string) (*http.Response, error) {
 	api := c.API
 	if api == "" {
 		api = DefaultAPI
@@ -193,6 +257,9 @@ func (c *Client) do(ctx context.Context, token, method, path, accept string, in 
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	req.Header.Set("Accept", accept)
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -205,7 +272,7 @@ func (c *Client) do(ctx context.Context, token, method, path, accept string, in 
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", method, path, err)
 	}
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	if (resp.StatusCode >= 200 && resp.StatusCode < 300) || (etag != "" && resp.StatusCode == http.StatusNotModified) {
 		return resp, nil
 	}
 	defer func() { _ = resp.Body.Close() }()

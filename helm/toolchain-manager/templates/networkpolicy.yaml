@@ -3,16 +3,13 @@
 {{- $auth := eq (include "toolchain-manager.auth" .) "true" }}
 {{- /*
 The in-cluster Services and non-443 endpoints the manager calls, as
-"<namespace>:<port>" (toolchain-manager.urlTarget): muster (deprecate_toolchain),
+"<namespace>:<port>" (toolchain-manager.urlTarget):
 klaus-gateway (the outdated notices), the GitHub API, each trusted issuer's
 JWKS and the OTLP collector. Public HTTPS (GitHub, Dex, the Alpine mirror,
 the OCI registries) is the 443 rule below.
 */}}
 {{- $targets := list }}
 {{- if $auth }}
-{{- if and .Values.muster.mcpUrl .Values.muster.agentManagerToolsPrefix }}
-{{- $targets = append $targets (include "toolchain-manager.urlTarget" .Values.muster.mcpUrl) }}
-{{- end }}
 {{- with .Values.klausGateway.url }}
 {{- $targets = append $targets (include "toolchain-manager.urlTarget" .) }}
 {{- end }}

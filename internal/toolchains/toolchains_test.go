@@ -233,8 +233,15 @@ func TestDescribeReadsTheVersionsLabels(t *testing.T) {
 	}
 }
 
-func TestListCarriesEveryVersionsTools(t *testing.T) {
+func TestListReadsReleaseMetadataWithoutDockerfiles(t *testing.T) {
 	c := newCatalog(t, platform)
+	transport := c.GitHub.HTTP.Transport
+	c.GitHub.HTTP.Transport = catalogRoundTrip(func(request *http.Request) (*http.Response, error) {
+		if strings.Contains(request.URL.Path, "/contents/") {
+			t.Errorf("list read a Dockerfile at %s", request.URL.Path)
+		}
+		return transport.RoundTrip(request)
+	})
 	res, err := c.List(as("grant"), ListOptions{Name: "go"})
 	if err != nil {
 		t.Fatal(err)
@@ -242,57 +249,36 @@ func TestListCarriesEveryVersionsTools(t *testing.T) {
 	if len(res.Toolchains) != 2 {
 		t.Fatalf("go = %+v, want the two sources' go", res.Toolchains)
 	}
-	acme, platformGo := res.Toolchains[0], res.Toolchains[1]
-	wantTools := []Tool{{"go", "go version && go env GOROOT"}, {"gofmt", "echo 'package p' | gofmt"}, {"say", `echo "hi" $HOME`}}
+	platformGo := res.Toolchains[1]
 	if !reflect.DeepEqual(platformGo.Versions, []string{"v0.10.0", "v0.9.0"}) {
 		t.Errorf("versions = %v, want the names, newest first", platformGo.Versions)
 	}
 	for _, v := range platformGo.Published {
-		if !reflect.DeepEqual(v.Tools, wantTools) || !reflect.DeepEqual(v.Harnesses, []string{"kagent", "claude", "codex", "omp"}) || v.Unreadable != "" {
-			t.Errorf("go %s = %+v, want its tools and Harnesses", v.Version, v)
-		}
 		if v.Image != "gsoci.azurecr.io/giantswarm/agent-toolchains/go:"+strings.TrimPrefix(v.Version, "v") {
 			t.Errorf("go %s image = %s", v.Version, v.Image)
 		}
 	}
-	if v := acme.Published[0]; v.Unreadable == "" || len(v.Tools) != 0 {
-		t.Errorf("acme go %+v: its Dockerfile is not there, want it unreadable", v)
-	}
-	// A second list reads the released Dockerfiles from the cache.
-	if again, err := c.List(as("grant"), ListOptions{Name: "go"}); err != nil || !reflect.DeepEqual(again.Toolchains[1].Published, platformGo.Published) {
-		t.Errorf("again = %+v, %v", again, err)
-	}
 }
 
-// usage is a UsageReader that answers one agent and one Session.
-type usage struct{ asked []string }
+type catalogRoundTrip func(*http.Request) (*http.Response, error)
 
-func (u *usage) Users(_ context.Context, bearer, name, version string) (Usage, error) {
-	u.asked = append(u.asked, bearer+" "+name+"@"+version)
-	return Usage{
-		Agents:   []AgentUse{{Namespace: "org-acme", Name: "coder", Toolchain: name + "@" + version}},
-		Sessions: []SessionUse{{ID: "s1", Namespace: "org-acme", Agent: "coder", Image: "gsoci.azurecr.io/giantswarm/agent-toolchains/go@sha256:aa", State: "SUSPENDED"}},
-	}, nil
+func (roundTrip catalogRoundTrip) RoundTrip(request *http.Request) (*http.Response, error) {
+	return roundTrip(request)
 }
 
-func TestDeprecateNamesTheUsersFirstThenLeavesTheList(t *testing.T) {
+func TestDeprecateRequiresConfirmationAndLeavesTheList(t *testing.T) {
 	c := newCatalog(t, platform)
-	u := &usage{}
-	c.Users = u
-	ctx := identity.ContextWithIDToken(as("grant"), "dex")
+	ctx := as("grant")
 	in := DeprecateInput{Name: "go", Source: "giantswarm/agent-toolchains", Version: "0.10.0", Reason: "go 1.25 is out of support"}
 
 	preview, err := c.Deprecate(ctx, in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if preview.Changed || preview.Deprecated || preview.Usage == nil || len(preview.Usage.Agents) != 1 || len(preview.Usage.Sessions) != 1 {
-		t.Errorf("preview = %+v, want the users and nothing changed", preview)
+	if preview.Changed || preview.Deprecated {
+		t.Errorf("preview = %+v, want no change", preview)
 	}
-	if !reflect.DeepEqual(u.asked, []string{"dex go@v0.10.0"}) {
-		t.Errorf("asked = %v, want go v0.10.0 as the person", u.asked)
-	}
-	if !strings.Contains(preview.Message, "1 agents") || !strings.Contains(preview.Message, "confirm") {
+	if !strings.Contains(preview.Message, "Preview usage") || !strings.Contains(preview.Message, "confirm") {
 		t.Errorf("message = %s", preview.Message)
 	}
 	offered := func() Toolchain {
@@ -356,27 +342,21 @@ func TestDeprecateNamesTheUsersFirstThenLeavesTheList(t *testing.T) {
 
 func TestDeprecateNeedsPushOrAnOwner(t *testing.T) {
 	c := newCatalog(t, platform)
-	c.Users = &usage{}
 	in := DeprecateInput{Name: "helm", Confirm: true}
 	if _, err := c.Deprecate(as("grant"), in); err == nil || !strings.Contains(err.Error(), "only a person who can push to acme/tools") {
 		t.Errorf("deprecated without push: %v", err)
 	}
 	c.Sources.Owners = sources.Owners{Emails: []string{"alice@example.com"}}
-	if res, err := c.Deprecate(identity.ContextWithIDToken(as("grant"), "dex"), in); err != nil || !res.Changed {
+	if res, err := c.Deprecate(as("grant"), in); err != nil || !res.Changed {
 		t.Errorf("an owner = %+v, %v", res, err)
 	}
 	if _, err := c.Deprecate(as("grant"), DeprecateInput{Name: "helm", Version: "v9.9.9"}); err == nil || !strings.Contains(err.Error(), "no published version v9.9.9") {
 		t.Errorf("an unpublished version: %v", err)
 	}
-	c.Users = nil
-	if _, err := c.Deprecate(as("grant"), in); err == nil || !strings.Contains(err.Error(), "agent-manager") {
-		t.Errorf("without agent-manager: %v", err)
-	}
 }
 
 func TestDeprecateActsOnlyOnTheDeprecationItRecords(t *testing.T) {
 	c := newCatalog(t, platform)
-	c.Users = &usage{}
 	// A record under the name of acme/tools' helm that records another
 	// repository's toolchain.
 	if err := c.Sources.Client.Create(context.Background(), &v1alpha1.ToolchainDeprecation{
@@ -387,7 +367,7 @@ func TestDeprecateActsOnlyOnTheDeprecationItRecords(t *testing.T) {
 	}
 	c.Sources.Owners = sources.Owners{Emails: []string{"alice@example.com"}}
 	for _, in := range []DeprecateInput{{Name: "helm", Restore: true}, {Name: "helm", Confirm: true}} {
-		if _, err := c.Deprecate(identity.ContextWithIDToken(as("grant"), "dex"), in); err == nil || !strings.Contains(err.Error(), "records helm all of other/repo") {
+		if _, err := c.Deprecate(as("grant"), in); err == nil || !strings.Contains(err.Error(), "records helm all of other/repo") {
 			t.Errorf("%+v: %v", in, err)
 		}
 	}

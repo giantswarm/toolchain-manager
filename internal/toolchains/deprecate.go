@@ -22,44 +22,7 @@ import (
 // a ToolchainDeprecation in the manager's namespace. Its releases and images
 // stay, so a Session that holds its digest keeps resuming on it; a new
 // Session cannot name it, since agent-manager starts only what the list
-// carries. Before it is deprecated the person sees who uses it: the agents
-// whose default toolchains name it and the Sessions that hold its digest, as
-// agent-manager answers them for the person.
-
-// UsageReader names the agents and Sessions that use a toolchain, or one of
-// its versions (vX.Y.Z), asked as the person whose Dex ID token bearer is.
-type UsageReader interface {
-	Users(ctx context.Context, bearer, name, version string) (Usage, error)
-}
-
-// Usage is who uses a toolchain.
-type Usage struct {
-	// Agents are the agents whose default toolchains name it.
-	Agents []AgentUse `json:"agents"`
-	// Sessions are the Sessions that hold its digest.
-	Sessions []SessionUse `json:"sessions"`
-	// Unreadable are the places whose agents or Sessions could not be read
-	// as the person.
-	Unreadable []string `json:"unreadable,omitempty"`
-}
-
-// AgentUse is an agent whose default toolchains name the toolchain.
-type AgentUse struct {
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
-	// Toolchain is its default toolchain entry, name[@version].
-	Toolchain string `json:"toolchain"`
-}
-
-// SessionUse is a Session that holds the toolchain's digest.
-type SessionUse struct {
-	ID        string `json:"id"`
-	Namespace string `json:"namespace"`
-	Agent     string `json:"agent"`
-	// Image is the digest-pinned image the Session mounts.
-	Image string `json:"image"`
-	State string `json:"state,omitempty"`
-}
+// carries.
 
 // DeprecateInput is deprecate_toolchain's input.
 type DeprecateInput struct {
@@ -69,7 +32,7 @@ type DeprecateInput struct {
 	// Source names the source when two publish the toolchain.
 	Source string
 	Reason string
-	// Confirm deprecates; without it the answer only names the users.
+	// Confirm deprecates; without it the operation previews the change.
 	Confirm bool
 	// Restore takes the deprecation back.
 	Restore bool
@@ -83,19 +46,15 @@ type DeprecateResult struct {
 	// Deprecated says whether it is deprecated now.
 	Deprecated bool `json:"deprecated"`
 	// Changed says whether this call changed it.
-	Changed bool   `json:"changed"`
-	Usage   *Usage `json:"usage,omitempty"`
+	Changed bool `json:"changed"`
 	Answer
 }
 
 // Deprecate deprecates the toolchain in.Name, or its version in.Version,
-// once in.Confirm says so: before, it answers who uses it. Only a person who
+// when in.Confirm is set. Only a person who
 // can push to its source, or an installation owner, deprecates it or takes
 // the deprecation back.
 func (c *Catalog) Deprecate(ctx context.Context, in DeprecateInput) (DeprecateResult, error) {
-	if c.Users == nil {
-		return DeprecateResult{}, errors.New("this installation does not reach agent-manager through muster, so who uses a toolchain cannot be named")
-	}
 	id, ok := identity.FromContext(ctx)
 	if !ok {
 		return DeprecateResult{}, errors.New("no authenticated caller")
@@ -152,18 +111,8 @@ func (c *Catalog) Deprecate(ctx context.Context, in DeprecateInput) (DeprecateRe
 		return res, nil
 	}
 
-	bearer, _ := identity.IDToken(ctx)
-	usage, err := c.Users.Users(ctx, bearer, t.Name, version)
-	if err != nil {
-		return DeprecateResult{}, fmt.Errorf("who uses %s: %w", what, err)
-	}
-	res.Usage = &usage
-	users := fmt.Sprintf("%d agents name it as a default toolchain and %d Sessions hold its digest", len(usage.Agents), len(usage.Sessions))
-	if len(usage.Unreadable) > 0 {
-		users += fmt.Sprintf(" (%d places could not be read as you)", len(usage.Unreadable))
-	}
 	if !in.Confirm {
-		res.Message = fmt.Sprintf("%s of %s is offered: %s. Deprecating it takes it out of list_toolchains, so no new Session starts on it; its image stays, so those Sessions keep resuming. Call again with confirm to deprecate it", what, t.Repository, users)
+		res.Message = fmt.Sprintf("%s of %s is offered. Preview usage with the session manager before confirming deprecation.", what, t.Repository)
 		return res, nil
 	}
 	dep := &v1alpha1.ToolchainDeprecation{
@@ -173,11 +122,22 @@ func (c *Catalog) Deprecate(ctx context.Context, in DeprecateInput) (DeprecateRe
 			Reason: strings.TrimSpace(in.Reason), DeprecatedBy: id.String(),
 		},
 	}
-	if err := c.Sources.Client.Create(ctx, dep); err != nil && !apierrors.IsAlreadyExists(err) {
-		return DeprecateResult{}, fmt.Errorf("deprecate %s: %w", what, err)
+	if err := c.Sources.Client.Create(ctx, dep); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			return DeprecateResult{}, fmt.Errorf("deprecate %s: %w", what, err)
+		}
+		if err := c.Sources.Client.Get(ctx, key, &existing.ToolchainDeprecation); err != nil {
+			return DeprecateResult{}, fmt.Errorf("read concurrent deprecation of %s: %w", what, err)
+		}
+		if !existing.matches(t.Repository, t.Name, version) {
+			return DeprecateResult{}, fmt.Errorf("deprecation %s records another toolchain or version", key.Name)
+		}
+		res.Deprecated = true
+		res.Message = fmt.Sprintf("%s of %s is deprecated already, by %s", what, t.Repository, existing.Spec.DeprecatedBy)
+		return res, nil
 	}
 	res.Deprecated, res.Changed = true, true
-	res.Message = fmt.Sprintf("deprecated %s of %s: it left list_toolchains; %s, and they keep resuming on its image", what, t.Repository, users)
+	res.Message = fmt.Sprintf("deprecated %s of %s for new sessions; existing sessions retain their image", what, t.Repository)
 	return res, nil
 }
 

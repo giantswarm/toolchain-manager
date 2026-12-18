@@ -187,7 +187,7 @@ tests:
     set:
       observability:
         otel:
-          endpoint: http://otlp-gateway.kube-system.svc:4317
+          endpoint: http://otlp-gateway.kube-system.svc:4318
           headers: X-Scope-OrgID=giantswarm
           resourceAttributes: deployment.environment=gazelle
     asserts:
@@ -195,7 +195,12 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: OTEL_EXPORTER_OTLP_ENDPOINT
-            value: http://otlp-gateway.kube-system.svc:4317
+            value: http://otlp-gateway.kube-system.svc:4318
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_EXPORTER_OTLP_PROTOCOL
+            value: http/protobuf
       - contains:
           path: spec.template.spec.containers[0].env
           content:
@@ -278,7 +283,7 @@ tests:
         trustedAudiences: [platform]
       klausGateway: {url: http://klaus-gateway.agent-platform.svc.cluster.local:8080}
       observability:
-        otel: {endpoint: http://otlp-gateway.kube-system.svc:4317}
+        otel: {endpoint: http://otlp-gateway.kube-system.svc:4318}
     asserts:
       - equal:
           path: spec.ingress[0].ports
@@ -300,15 +305,6 @@ tests:
                   matchLabels:
                     kubernetes.io/metadata.name: agent-platform
             ports:
-              - {protocol: TCP, port: 8090}
-      - contains:
-          path: spec.egress
-          content:
-            to:
-              - namespaceSelector:
-                  matchLabels:
-                    kubernetes.io/metadata.name: agent-platform
-            ports:
               - {protocol: TCP, port: 8080}
       - contains:
           path: spec.egress
@@ -318,7 +314,7 @@ tests:
                   matchLabels:
                     kubernetes.io/metadata.name: kube-system
             ports:
-              - {protocol: TCP, port: 4317}
+              - {protocol: TCP, port: 4318}
       - contains:
           path: spec.egress
           content:

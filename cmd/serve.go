@@ -11,11 +11,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-oauth/outbound"
 	"github.com/giantswarm/mcp-toolkit/health"
 	"github.com/giantswarm/mcp-toolkit/httpx"
-	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -27,7 +25,6 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/giantswarm/toolchain-manager/api/v1alpha1"
-	"github.com/giantswarm/toolchain-manager/internal/agentmanager"
 	"github.com/giantswarm/toolchain-manager/internal/api"
 	"github.com/giantswarm/toolchain-manager/internal/binaries"
 	"github.com/giantswarm/toolchain-manager/internal/gateway"
@@ -60,8 +57,6 @@ type serveOptions struct {
 	grantApp         string
 	grantPinned      bool
 	appInstallURL    string
-	musterMCPURL     string
-	agentManagerTool string
 
 	updatesInterval  time.Duration
 	updatesConfigMap string
@@ -81,7 +76,7 @@ func newServeCommand() *cobra.Command {
 	c.Flags().StringVar(&o.listen, "listen", ":8080", "address to listen on")
 	c.Flags().StringVar(&o.mcpPath, "mcp-path", "/mcp", "path of the MCP endpoint")
 	c.Flags().StringVar(&o.alpineMirror, "alpine-mirror", "https://dl-cdn.alpinelinux.org/alpine", "Alpine mirror the package indexes are read from")
-	c.Flags().StringVar(&o.githubAPI, "github-api", "https://api.github.com", "GitHub API the release binaries are resolved through; GITHUB_TOKEN authenticates, when set")
+	c.Flags().StringVar(&o.githubAPI, "github-api", "https://api.github.com", "GitHub API used for repository and release metadata")
 	c.Flags().StringVar(&o.mountRoot, "mount-root", toolchain.DefaultMountRoot, "directory a Session mounts its toolchains under, each at <mount-root>/<name>")
 	c.Flags().StringVar(&o.dexIssuer, "dex-issuer-url", os.Getenv("DEX_ISSUER_URL"), "Deprecated: list Dex in OAUTH_TRUSTED_ISSUERS. Dex issuer whose ID tokens muster forwards as every call's bearer (DEX_ISSUER_URL)")
 	c.Flags().StringVar(&o.dexJWKSURL, "dex-jwks-url", "", "Deprecated: the jwksURI of the OAUTH_TRUSTED_ISSUERS entry. Where Dex's signing keys are fetched; default: <issuer>/keys")
@@ -94,8 +89,6 @@ func newServeCommand() *cobra.Command {
 	c.Flags().StringVar(&o.grantApp, "grant-app", "github", "provider App muster keeps the person's grant of the toolchain-manager's GitHub App as, attached in "+server.GrantHeaderPrefix+"<app> (the MCPServer's auth.providerApps)")
 	c.Flags().BoolVar(&o.grantPinned, "grant-pinned", false, "the MCPServer is pinned to the toolchain-manager's GitHub App (auth.authorizationServer, grantScope subject, forwardIdentity): the bearer is the person's App token and the Dex ID token arrives in "+server.IDTokenHeader)
 	c.Flags().StringVar(&o.appInstallURL, "github-app-install-url", "", "where a repository's owner installs the toolchain-manager's GitHub App, https://github.com/apps/<slug>/installations/new")
-	c.Flags().StringVar(&o.musterMCPURL, "muster-mcp-url", os.Getenv("MUSTER_MCP_URL"), "muster's MCP endpoint (http(s)://host[:port]/mcp), where deprecate_toolchain asks agent-manager, as the person, who uses a toolchain. Needs --agent-manager-tools-prefix (MUSTER_MCP_URL)")
-	c.Flags().StringVar(&o.agentManagerTool, "agent-manager-tools-prefix", os.Getenv("AGENT_MANAGER_TOOLS_PREFIX"), "agent-manager's tool prefix in muster (x_agent-manager_). Empty: deprecate_toolchain is not served (AGENT_MANAGER_TOOLS_PREFIX)")
 	c.Flags().DurationVar(&o.updatesInterval, "updates-interval", 6*time.Hour, "how often the background job checks the pins of the toolchains the manager wrote; 0 serves no updates")
 	c.Flags().StringVar(&o.updatesConfigMap, "updates-configmap", "toolchain-manager-updates", "ConfigMap in --namespace the background job keeps the toolchains' pin state in")
 	c.Flags().StringVar(&o.gatewayURL, "klaus-gateway-url", "", "klaus-gateway's base URL, where the outdated notices are posted to the source's team channel (POST /notices). Needs --klaus-gateway-token-file; empty posts nothing")
@@ -132,7 +125,7 @@ func serve(ctx context.Context, o serveOptions) error {
 	svc := &api.Service{
 		Sources:       pkgSources,
 		Writer:        toolchain.Writer{Sources: pkgSources, MountRoot: o.mountRoot},
-		Binaries:      binaries.Resolver{API: o.githubAPI, Token: os.Getenv("GITHUB_TOKEN"), Client: downloads},
+		Binaries:      binaries.Resolver{API: o.githubAPI, Client: downloads},
 		DefaultSource: alpine.Name,
 	}
 
@@ -157,22 +150,6 @@ func serve(ctx context.Context, o serveOptions) error {
 		svc.Toolchains = &toolchains.Catalog{Sources: svc.ToolchainSources, GitHub: gh, Registry: &registry.Client{}}
 		if o.updatesInterval > 0 {
 			o.updates(ctx, svc, gh, kube)
-		}
-		if (o.musterMCPURL == "") != (o.agentManagerTool == "") {
-			return errors.New("--muster-mcp-url and --agent-manager-tools-prefix go together: agent-manager is called through muster under its prefix")
-		}
-		if o.musterMCPURL != "" {
-			users, err := agentmanager.New(o.musterMCPURL, o.agentManagerTool, version)
-			if err != nil {
-				return err
-			}
-			svc.Toolchains.Users = users
-			if svc.URLElicitations, err = urlElicitor(); err != nil {
-				return err
-			}
-			if svc.URLElicitations == nil {
-				slog.Info("OAUTH_REQUEST_STATE_KEY is not set: URL interactions requested by muster are answered as tool errors naming their URL, not relayed as URL elicitation")
-			}
 		}
 		if guard, err = server.NewGuard(server.AuthConfig{
 			Settings: settings, MCPPath: o.mcpPath, GrantApp: o.grantApp, Pinned: o.grantPinned, GitHub: gh,
@@ -206,7 +183,7 @@ func serve(ctx context.Context, o serveOptions) error {
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	probes.SetReady(true)
-	slog.Info("serving", "listen", o.listen, "mcp", o.mcpPath, "version", version, "sources", svc.ToolchainSources != nil, "toolchains", svc.Toolchains != nil, "deprecation", svc.Toolchains != nil && svc.Toolchains.Users != nil,
+	slog.Info("serving", "listen", o.listen, "mcp", o.mcpPath, "version", version, "sources", svc.ToolchainSources != nil, "toolchains", svc.Toolchains != nil, "deprecation", svc.Toolchains != nil,
 		"updates", svc.Toolchains != nil && svc.Toolchains.Updater != nil, "slack", o.gatewayURL != "")
 	select {
 	case err := <-errc:
@@ -282,25 +259,12 @@ func (o serveOptions) kube() (client.Client, error) {
 // klaus-gateway when it is named.
 func (o serveOptions) updates(ctx context.Context, svc *api.Service, gh *github.Client, kube client.Client) {
 	updater := &updates.Updater{Packages: svc.Sources, Writer: svc.Writer, Binaries: svc.Binaries, GitHub: gh, Token: os.Getenv("GITHUB_TOKEN")}
-	watch := &updates.Watch{Updater: updater, Client: kube, Namespace: o.namespace, Name: o.updatesConfigMap, Interval: o.updatesInterval}
+	watch := &updates.Watch{Updater: updater, Client: kube, Namespace: o.namespace, Name: o.updatesConfigMap}
 	svc.Toolchains.Updater, svc.Toolchains.Updates = updater, watch
 	if o.gatewayURL != "" {
-		watch.Notifier = &gateway.Client{URL: o.gatewayURL, TokenFile: o.gatewayTokenFile}
+		watch.Notifier = &gateway.Client{URL: o.gatewayURL, TokenFile: o.gatewayTokenFile, HTTP: &http.Client{
+			Timeout: 20 * time.Second, Transport: otelhttp.NewTransport(http.DefaultTransport),
+		}}
 	}
-	go watch.Run(ctx)
-}
-
-// urlElicitor relays URL interactions requested by muster to a tool's caller with
-// requestState sealed by OAUTH_REQUEST_STATE_KEY (and, during a rotation,
-// OAUTH_REQUEST_STATE_PREVIOUS_KEY, each also as _FILE); nil when no key is
-// set.
-func urlElicitor() (*api.URLElicitor, error) {
-	sealer, err := oauthconfig.NewRequestStateSealerFromEnv()
-	if err != nil {
-		return nil, fmt.Errorf("request state key: %w", err)
-	}
-	if sealer == nil {
-		return nil, nil
-	}
-	return urlelicitationmcpgo.New(sealer, urlelicitationmcpgo.WithLogger(slog.Default()))
+	go svc.Toolchains.RunUpdateDiscovery(ctx, os.Getenv("TOOLCHAIN_UPDATES_GITHUB_TOKEN"), o.updatesInterval)
 }

@@ -200,7 +200,7 @@ func newWatch(t *testing.T, u *Updater, objs ...client.Object) (*Watch, *notices
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
 	n := &notices{}
 	now := time.Date(2026, 10, 23, 4, 0, 0, 0, time.UTC)
-	return &Watch{Updater: u, Client: c, Namespace: "agent-platform", Name: "toolchain-manager-updates", Notifier: n, Interval: time.Hour, Now: func() time.Time { return now }}, n, c
+	return &Watch{Updater: u, Client: c, Namespace: "agent-platform", Name: "toolchain-manager-updates", Notifier: n, Now: func() time.Time { return now }}, n, c
 }
 
 func TestWatchMarksOutdatedAndTellsTheTeamOnce(t *testing.T) {
@@ -215,7 +215,7 @@ func TestWatchMarksOutdatedAndTellsTheTeamOnce(t *testing.T) {
 	if m := w.Mark(ctx, "acme/tools", "lint", "v0.1.0"); m != nil {
 		t.Errorf("marked before a check: %+v", m)
 	}
-	w.Round(ctx)
+	w.Round(ctx, map[string]bool{Key("acme/tools", "lint"): true, Key("acme/tools", "go"): true})
 	m := w.Mark(ctx, "acme/tools", "lint", "v0.1.0")
 	if m == nil || len(m.Outdated) != 1 || m.Outdated[0].Name != "helm" || !strings.Contains(m.Message, "lint v0.1.0 is outdated: helm 3.19.0-r1 → 3.19.0-r9") || m.CheckedAt == nil {
 		t.Fatalf("mark = %+v", m)
@@ -228,7 +228,7 @@ func TestWatchMarksOutdatedAndTellsTheTeamOnce(t *testing.T) {
 		t.Fatalf("notices = %q", n.sent)
 	}
 
-	w.Round(ctx)
+	w.Round(ctx, map[string]bool{Key("acme/tools", "lint"): true, Key("acme/tools", "go"): true})
 	w.Observe(ctx, watched)
 	if len(n.sent) != 1 {
 		t.Errorf("told the team again: %q", n.sent)
@@ -243,7 +243,7 @@ func TestWatchMarksOutdatedAndTellsTheTeamOnce(t *testing.T) {
 		t.Errorf("state = %v", cm.Data)
 	}
 	again, n2, _ := newWatch(t, u, &cm)
-	again.Round(ctx)
+	again.Round(ctx, map[string]bool{Key("acme/tools", "lint"): true, Key("acme/tools", "go"): true})
 	if again.Mark(ctx, "acme/tools", "lint", "v0.1.0") == nil || len(n2.sent) != 0 {
 		t.Errorf("after a restart: mark %v, notices %q", again.Mark(ctx, "acme/tools", "lint", "v0.1.0"), n2.sent)
 	}
@@ -252,14 +252,14 @@ func TestWatchMarksOutdatedAndTellsTheTeamOnce(t *testing.T) {
 	current := lint(t, u, "3.19.0-r9", "v2.15.0")
 	watched.Version, watched.Spec = "v0.1.1", &current
 	w.Observe(ctx, watched)
-	w.Round(ctx)
+	w.Round(ctx, map[string]bool{Key("acme/tools", "lint"): true, Key("acme/tools", "go"): true})
 	if m := w.Mark(ctx, "acme/tools", "lint", "v0.1.1"); m != nil || len(n.sent) != 1 {
 		t.Errorf("a current version: mark %+v, notices %d", m, len(n.sent))
 	}
 
 	// A hand-written toolchain is watched without a check.
 	w.Observe(ctx, Watched{Source: "acme-tools", Repository: "acme/tools", Toolchain: "go", Version: "v1.0.0"})
-	w.Round(ctx)
+	w.Round(ctx, map[string]bool{Key("acme/tools", "lint"): true, Key("acme/tools", "go"): true})
 	if w.Mark(ctx, "acme/tools", "go", "v1.0.0") != nil {
 		t.Error("a hand-written toolchain is marked")
 	}
@@ -271,7 +271,7 @@ func TestWatchWithoutAChannelMarksOnly(t *testing.T) {
 	ctx := context.Background()
 	spec := lint(t, u, "3.19.0-r1", "v2.15.0")
 	w.Observe(ctx, Watched{Source: "acme-tools", Repository: "acme/tools", Toolchain: "lint", Version: "v0.1.0", Spec: &spec})
-	w.Round(ctx)
+	w.Round(ctx, map[string]bool{Key("acme/tools", "lint"): true, Key("acme/tools", "go"): true})
 	if w.Mark(ctx, "acme/tools", "lint", "v0.1.0") == nil || len(n.sent) != 0 {
 		t.Errorf("mark %v, notices %q", w.Mark(ctx, "acme/tools", "lint", "v0.1.0"), n.sent)
 	}
