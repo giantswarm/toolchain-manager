@@ -59,3 +59,40 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: github.oauth.client.secretKeyRef.name is required
+
+  - it: needs the authorization server for the App's client
+    set:
+      global: {domain: example.com}
+      oauth:
+        resourceServer:
+          trustedIssuers:
+            - {issuer: https://dex.example.com, jwksURI: https://dex.example.com/keys, audiences: [muster], openIDProvider: true}
+      github:
+        oauth:
+          client:
+            id: Iv23liexample
+            secretKeyRef: {name: github-app}
+    template: templates/deployment.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "github.oauth.client needs oauth.authorizationServer.enabled: the connect flow signs the person in"
+
+  - it: needs the authorization server's own client at the OpenID Provider
+    set:
+      global: {domain: example.com}
+      oauth:
+        resourceServer:
+          trustedIssuers:
+            - {issuer: https://dex.example.com, jwksURI: https://dex.example.com/keys, audiences: [muster], openIDProvider: true}
+        authorizationServer:
+          enabled: true
+          openIDProvider: {type: dex, issuer: https://dex.example.com}
+      github:
+        oauth:
+          client:
+            id: Iv23liexample
+            secretKeyRef: {name: github-app}
+    template: templates/deployment.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: oauth.authorizationServer.openIDProvider.client.secretKeyRef.name \(or global.identity.existingSecret\) is required

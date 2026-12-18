@@ -36,8 +36,9 @@ github:
   # the release namespace with its client secret. The grants are sealed with
   # the OAuth encryption key (`oauth.encryptionKey`) and kept in the OAuth
   # storage (`oauth.storage`): in memory, a restart or another replica asks
-  # again. Needs a trusted issuer. Empty `client.id`: muster's grant (`grantApp`,
-  # deprecated).
+  # again. Needs a trusted issuer and `oauth.authorizationServer.enabled`,
+  # where the connect flow signs the person in. Empty `client.id`: muster's
+  # grant (`grantApp`, deprecated).
   oauth:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/githubOAuth.schema.json; skipProperties: true
     client:
       id: ""
@@ -113,8 +114,12 @@ oauth:
   # (giantswarm/giantswarm#39102).
   resourceServer:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/oauth.schema.json#/properties/resourceServer; skipProperties: true
     requireResourceAccessTokens: false
-  # -- Always off: toolchain-manager runs no authorization server.
-  # `issuer` is this server's https URL (OAUTH_ISSUER); empty:
+  # -- This server's own authorization server, off by default.
+  # `github.oauth.client` needs it on: its connect flow signs the person in
+  # here, with this server's own client at the OpenID Provider
+  # (`openIDProvider.type`, `issuer`, `client.id`, `client.secretKeyRef`;
+  # Dex's redirect URI is `<issuer>/oauth/callback`). `issuer` is this
+  # server's https URL (OAUTH_ISSUER); empty:
   # `https://<fullname>.<global.domain>`.
   authorizationServer:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/oauth.schema.json#/properties/authorizationServer; skipProperties: true
     enabled: false

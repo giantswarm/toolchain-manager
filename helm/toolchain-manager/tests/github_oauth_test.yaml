@@ -9,6 +9,8 @@ templates:
   - templates/mcpserver.yaml
   - templates/sources-configmap.yaml
   - templates/NOTES.txt
+  - templates/networkpolicy.yaml
+  - templates/ciliumnetworkpolicy.yaml
 release:
   name: toolchain-manager
   namespace: agent-platform
@@ -23,6 +25,13 @@ set:
 tests:
   - it: renders the App's client and mounts its secret
     set:
+      oauth:
+        authorizationServer:
+          enabled: true
+          openIDProvider:
+            type: dex
+            issuer: https://dex.example.com
+            client: {id: toolchain-manager, secretKeyRef: {name: toolchain-manager-dex, key: client-secret}}
       github:
         oauth:
           client:
@@ -132,6 +141,13 @@ tests:
   - it: serves the App's client from more than one replica and warns that grants live in memory
     set:
       replicaCount: 2
+      oauth:
+        authorizationServer:
+          enabled: true
+          openIDProvider:
+            type: dex
+            issuer: https://dex.example.com
+            client: {id: toolchain-manager, secretKeyRef: {name: toolchain-manager-dex, key: client-secret}}
       github:
         oauth:
           client:
@@ -150,6 +166,12 @@ tests:
     set:
       oauth:
         storage: {type: valkey, valkey: {address: valkey:6379}}
+        authorizationServer:
+          enabled: true
+          openIDProvider:
+            type: dex
+            issuer: https://dex.example.com
+            client: {id: toolchain-manager, secretKeyRef: {name: toolchain-manager-dex, key: client-secret}}
       github:
         oauth:
           client:
@@ -159,3 +181,78 @@ tests:
     asserts:
       - notMatchRegexRaw:
           pattern: "grants live in the pod's memory"
+
+  - it: signs the person in at its own authorization server and keeps the grants in Valkey
+    set:
+      replicaCount: 2
+      oauth:
+        storage: {type: valkey, valkey: {address: "valkey.agent-platform.svc:6379"}}
+        authorizationServer:
+          enabled: true
+          openIDProvider:
+            type: dex
+            issuer: "http://dex.dex.svc:5556/dex"
+            client: {id: toolchain-manager, secretKeyRef: {name: toolchain-manager-dex, key: client-secret}}
+      github:
+        oauth:
+          client:
+            id: Iv23liexample
+            secretKeyRef: {name: github-app}
+      networkPolicy: {enabled: true}
+      ciliumNetworkPolicy: {enabled: true}
+    asserts:
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_PROVIDER, value: dex}
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_DEX_CLIENT_ID, value: toolchain-manager}
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_STORAGE_BACKEND, value: valkey}
+      - template: templates/deployment.yaml
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_ENABLE_AUTHORIZATION_SERVER, value: "false"}
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_ID
+            value: Iv23liexample
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "grants live in the pod's memory"
+      - template: templates/networkpolicy.yaml
+        contains:
+          path: spec.egress
+          content:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: dex
+            ports:
+              - {port: 5556, protocol: TCP}
+      - template: templates/networkpolicy.yaml
+        contains:
+          path: spec.egress
+          content:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: agent-platform
+            ports:
+              - {port: 6379, protocol: TCP}
+      - template: templates/ciliumnetworkpolicy.yaml
+        contains:
+          path: spec.egress
+          content:
+            toEndpoints:
+              - matchLabels:
+                  io.kubernetes.pod.namespace: agent-platform
+            toPorts:
+              - ports:
+                  - {port: "6379", protocol: TCP}

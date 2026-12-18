@@ -135,7 +135,8 @@ The GitHub App's OAuth client the manager holds the people's grants with, as
 JSON {id, secretKeyRef}; {} while github.oauth.client.id is empty. Fails on a
 client the chart cannot run: without a trusted issuer (the connect flow is
 served at the OAuth issuer and the grants are sealed with the OAuth
-encryption key) or without its Secret.
+encryption key), without the authorization server (the connect flow signs the
+person in at it) or without its Secret.
 */}}
 {{- define "toolchain-manager.githubOAuthClient" -}}
 {{- $client := dig "oauth" "client" dict .Values.github -}}
@@ -146,6 +147,9 @@ encryption key) or without its Secret.
 {{- end -}}
 {{- $name := required "github.oauth.client.secretKeyRef.name is required with github.oauth.client.id" (dig "secretKeyRef" "name" "" $client) -}}
 {{- $key := required "github.oauth.client.secretKeyRef.key is required with github.oauth.client.id" (dig "secretKeyRef" "key" "" $client) -}}
+{{- if not (include "helm-mcp-lib.oauth.values" . | fromJson).authorizationServer.enabled -}}
+{{- fail "github.oauth.client needs oauth.authorizationServer.enabled: the connect flow signs the person in at the toolchain-manager's own authorization server, with its own client at the OpenID Provider (oauth.authorizationServer.openIDProvider)" -}}
+{{- end -}}
 {{- toJson (dict "id" $id "secretKeyRef" (dict "name" $name "key" $key)) -}}
 {{- else -}}
 {{- toJson dict -}}
@@ -227,8 +231,9 @@ Usage: include "toolchain-manager.urlTarget" "http://klaus-gateway.klaus-gateway
 {{/*
 The endpoints the manager calls beyond public HTTPS (443 everywhere, which
 the policies' own egress allows), as a JSON list of {namespace, port}:
-klaus-gateway and each trusted issuer's JWKS with authentication, the GitHub
-API and the OTLP collector. An empty namespace is any address.
+klaus-gateway, each trusted issuer's JWKS, the authorization server's Dex and
+the Valkey of oauth.storage with authentication, the GitHub API and the OTLP
+collector. An empty namespace is any address.
 */}}
 {{- define "toolchain-manager.egressTargets" -}}
 {{- $targets := list -}}
@@ -238,6 +243,12 @@ API and the OTLP collector. An empty namespace is any address.
 {{- end -}}
 {{- range .Values.oauth.resourceServer.trustedIssuers -}}
 {{- $targets = append $targets (include "toolchain-manager.urlTarget" .jwksURI) -}}
+{{- end -}}
+{{- $settings := include "helm-mcp-lib.oauth.settings" . | fromJson -}}
+{{- range $settings.env -}}
+{{- if has .name (list "OAUTH_DEX_ISSUER_URL" "OAUTH_VALKEY_ADDR") -}}
+{{- $targets = append $targets (include "toolchain-manager.urlTarget" .value) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- $targets = append $targets (include "toolchain-manager.urlTarget" .Values.github.api) -}}

@@ -5203,7 +5203,7 @@
                 "oauth": {
                     "$ref": "#/$defs/githubOAuth.schema.json",
                     "type": "object",
-                    "description": "The toolchain-manager's GitHub App as an OAuth client (RFC 6749): the manager keeps each person's grant of the App and asks for a missing one with a URL mode elicitation of `<oauth issuer>/connect/github`, where the person authorizes the App as themselves. Register `<oauth issuer>/connect/github/callback` as the App's callback URL. `client.id` is the App's client ID, `client.secretKeyRef` the Secret in the release namespace with its client secret. The grants are sealed with the OAuth encryption key (`oauth.encryptionKey`) and kept in the OAuth storage (`oauth.storage`): in memory, a restart or another replica asks again. Needs a trusted issuer. Empty `client.id`: muster's grant (`grantApp`, deprecated).",
+                    "description": "The toolchain-manager's GitHub App as an OAuth client (RFC 6749): the manager keeps each person's grant of the App and asks for a missing one with a URL mode elicitation of `<oauth issuer>/connect/github`, where the person authorizes the App as themselves. Register `<oauth issuer>/connect/github/callback` as the App's callback URL. `client.id` is the App's client ID, `client.secretKeyRef` the Secret in the release namespace with its client secret. The grants are sealed with the OAuth encryption key (`oauth.encryptionKey`) and kept in the OAuth storage (`oauth.storage`): in memory, a restart or another replica asks again. Needs a trusted issuer and `oauth.authorizationServer.enabled`, where the connect flow signs the person in. Empty `client.id`: muster's grant (`grantApp`, deprecated).",
                     "unevaluatedProperties": false
                 }
             }
@@ -5600,7 +5600,7 @@
                 "authorizationServer": {
                     "$ref": "#/$defs/oauth.schema.json/properties/authorizationServer",
                     "type": "object",
-                    "description": "Always off: toolchain-manager runs no authorization server. `issuer` is this server's https URL (OAUTH_ISSUER); empty: `https://<fullname>.<global.domain>`.",
+                    "description": "This server's own authorization server, off by default. `github.oauth.client` needs it on: its connect flow signs the person in here, with this server's own client at the OpenID Provider (`openIDProvider.type`, `issuer`, `client.id`, `client.secretKeyRef`; Dex's redirect URI is `<issuer>/oauth/callback`). `issuer` is this server's https URL (OAUTH_ISSUER); empty: `https://<fullname>.<global.domain>`.",
                     "unevaluatedProperties": false
                 },
                 "enabled": {
