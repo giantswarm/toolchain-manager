@@ -3,15 +3,55 @@
 # so a value the chart marks `required` and cannot default (an external endpoint, say) is filled here.
 # These values are only used by CI; they are never installed.
 #
-# The authenticated shape with its muster registration, which the defaults do not render.
-auth:
-  dex:
-    issuerURL: https://dex.example.com
-  trustedAudiences: [muster]
+# The authenticated shape with the GitHub App's OAuth client, its muster
+# registration, klaus-gateway, OTLP and both network policies, which the
+# defaults do not render.
 global:
   domain: example.com
+oauth:
+  resourceServer:
+    trustedIssuers:
+      - issuer: https://dex.example.com
+        jwksURI: https://dex.example.com/keys
+        audiences: [muster, dex-k8s-authenticator]
+        acceptedTypHeaders: ["", JWT]
+        allowPrivateIPJWKSHosts: [dex.example.com]
+        openIDProvider: true
+        certificateAuthority:
+          secretKeyRef:
+            name: dex-ca
+            key: ca.crt
+github:
+  appInstallURL: https://github.com/apps/toolchain-manager/installations/new
+  oauth:
+    client:
+      id: Iv23liexample
+      secretKeyRef:
+        name: toolchain-manager-github-app
+updates:
+  githubTokenSecretRef:
+    name: toolchain-manager-updates
+klausGateway:
+  url: http://klaus-gateway.klaus-gateway.svc.cluster.local:8080
 owners:
   groups: [admins]
 muster:
   mcpServer:
     enabled: true
+    auth:
+      requiredAudiences: [dex-k8s-authenticator]
+observability:
+  otel:
+    endpoint: http://otlp-gateway.kube-system.svc:4318
+  metrics:
+    serviceMonitor:
+      enabled: true
+networkPolicy:
+  enabled: true
+ciliumNetworkPolicy:
+  enabled: true
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: giantswarm-default
+      namespace: envoy-gateway-system

@@ -1,199 +1,44 @@
-{{- $oauth := include "toolchain-manager.oauth" . | fromJson }}
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: {{ include "name" . }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "labels.common" . | nindent 4 }}
-spec:
-  replicas: {{ .Values.replicaCount }}
-  selector:
-    matchLabels:
-      {{- include "labels.selector" . | nindent 6 }}
-  template:
-    metadata:
-      annotations:
-        {{- /* The server reads the configured sources at start only. */}}
-        checksum/sources: {{ include (print $.Template.BasePath "/sources-configmap.yaml") . | sha256sum }}
-      labels:
-        {{- include "labels.common" . | nindent 8 }}
-    spec:
-      serviceAccountName: {{ include "name" . }}
-      {{- /* The source tools keep ToolchainSources as this ServiceAccount (rbac.yaml). */}}
-      automountServiceAccountToken: {{ include "toolchain-manager.auth" . | eq "true" }}
-      securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
-      containers:
-        - name: {{ .Chart.Name }}
-          image: {{ include "toolchain-manager.image" . | quote }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
-          args:
-            - serve
-            - --listen=:8080
-            - --mcp-path={{ .Values.mcp.path }}
-            - --github-api={{ .Values.github.api }}
-            {{- if eq (include "toolchain-manager.auth" .) "true" }}
-            - --sources-file=/etc/toolchain-manager/sources/sources.yaml
-            {{- with .Values.owners.groups }}
-            - --owner-groups={{ join "," . }}
-            {{- end }}
-            {{- with .Values.owners.emails }}
-            - --owner-emails={{ join "," . }}
-            {{- end }}
-            - --grant-app={{ .Values.github.grantApp }}
-            {{- if .Values.muster.mcpServer.authorizationServer }}
-            - --grant-pinned=true
-            {{- end }}
-            {{- with .Values.github.appInstallURL }}
-            - --github-app-install-url={{ . }}
-            {{- end }}
-            - --updates-interval={{ .Values.updates.interval }}
-            {{- if .Values.klausGateway.url }}
-            - --klaus-gateway-url={{ .Values.klausGateway.url }}
-            - --klaus-gateway-token-file=/var/run/secrets/klaus-gateway/token
-            {{- end }}
-            {{- end }}
-          env:
-            - name: POD_NAMESPACE
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.namespace
-            {{- with .Values.mcp.allowedHosts }}
-            - name: MCP_ALLOWED_HOSTS
-              value: {{ join "," . | quote }}
-            {{- end }}
-            {{- with .Values.mcp.allowedOrigins }}
-            - name: MCP_ALLOWED_ORIGINS
-              value: {{ join "," . | quote }}
-            {{- end }}
-            {{- if eq (include "toolchain-manager.auth" .) "true" }}
-            {{- with .Values.updates.githubTokenSecretRef }}
-            {{- if .name }}
-            - name: TOOLCHAIN_UPDATES_GITHUB_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .name | quote }}
-                  key: {{ .key | quote }}
-            {{- end }}
-            {{- end }}
-            - name: OAUTH_ENABLE_AUTHORIZATION_SERVER
-              value: "false"
-            - name: OAUTH_ISSUER
-              value: {{ $oauth.issuer | quote }}
-            {{- with $oauth.resource }}
-            - name: OAUTH_RESOURCE
-              value: {{ . | quote }}
-            {{- end }}
-            {{- if $oauth.insecure }}
-            - name: OAUTH_ALLOW_INSECURE_HTTP
-              value: "true"
-            {{- end }}
-            - name: OAUTH_AUTHORIZATION_SERVERS
-              value: {{ join "," $oauth.authorizationServers | quote }}
-            - name: OAUTH_TRUSTED_ISSUERS
-              value: {{ toJson $oauth.trustedIssuers | quote }}
-            {{- if .Values.oauth.resourceServer.requireResourceAccessTokens }}
-            - name: OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS
-              value: "true"
-            {{- end }}
-            {{- end }}
-            {{- with .Values.observability.otel }}
-            {{- if .endpoint }}
-            - name: K8S_POD_NAME
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.name
-            - name: K8S_NODE_NAME
-              valueFrom:
-                fieldRef:
-                  fieldPath: spec.nodeName
-            - name: OTEL_EXPORTER_OTLP_ENDPOINT
-              value: {{ .endpoint | quote }}
-            - name: OTEL_EXPORTER_OTLP_PROTOCOL
-              value: {{ .protocol | default "http/protobuf" | quote }}
-            {{- with .headers }}
-            - name: OTEL_EXPORTER_OTLP_HEADERS
-              value: {{ . | quote }}
-            {{- end }}
-            {{- with .sampler }}
-            - name: OTEL_TRACES_SAMPLER
-              value: {{ . | quote }}
-            {{- end }}
-            {{- with .samplerArg }}
-            - name: OTEL_TRACES_SAMPLER_ARG
-              value: {{ . | quote }}
-            {{- end }}
-            - name: OTEL_RESOURCE_ATTRIBUTES
-              value: "k8s.namespace.name=$(POD_NAMESPACE),k8s.pod.name=$(K8S_POD_NAME),k8s.node.name=$(K8S_NODE_NAME){{ with .resourceAttributes }},{{ . }}{{ end }}"
-            {{- end }}
-            {{- end }}
-            {{- if .Values.observability.metrics.enabled }}
-            - name: OTEL_METRICS_EXPORTER
-              value: prometheus
-            - name: OTEL_EXPORTER_PROMETHEUS_HOST
-              value: "0.0.0.0"
-            - name: OTEL_EXPORTER_PROMETHEUS_PORT
-              value: {{ .Values.observability.metrics.port | quote }}
-            {{- else }}
-            - name: OTEL_METRICS_EXPORTER
-              value: none
-            {{- end }}
-          ports:
-            - name: http
-              containerPort: 8080
-              protocol: TCP
-            {{- if .Values.observability.metrics.enabled }}
-            - name: metrics
-              containerPort: {{ .Values.observability.metrics.port }}
-              protocol: TCP
-            {{- end }}
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: http
-          readinessProbe:
-            httpGet:
-              path: /readyz
-              port: http
-          resources:
-            {{- toYaml .Values.resources | nindent 12 }}
-          securityContext:
-            {{- toYaml .Values.securityContext | nindent 12 }}
-          {{- if eq (include "toolchain-manager.auth" .) "true" }}
-          volumeMounts:
-            - name: sources
-              mountPath: /etc/toolchain-manager/sources
-              readOnly: true
-            {{- range $oauth.mounts }}
-            - name: {{ .volume }}
-              mountPath: {{ .dir }}
-              readOnly: true
-            {{- end }}
-            {{- if .Values.klausGateway.url }}
-            - name: klaus-gateway-token
-              mountPath: /var/run/secrets/klaus-gateway
-              readOnly: true
-            {{- end }}
-          {{- end }}
-      {{- if eq (include "toolchain-manager.auth" .) "true" }}
-      volumes:
-        - name: sources
-          configMap:
-            name: {{ include "name" . }}-sources
-        {{- range $oauth.mounts }}
-        - name: {{ .volume }}
-          secret:
-            secretName: {{ .secret }}
-        {{- end }}
-        {{- if .Values.klausGateway.url }}
-        {{- /* The manager's own identity toward klaus-gateway, verified there by TokenReview. */}}
-        - name: klaus-gateway-token
-          projected:
-            sources:
-              - serviceAccountToken:
-                  audience: {{ .Values.klausGateway.audience }}
-                  expirationSeconds: 600
-                  path: token
-        {{- end }}
-      {{- end }}
+{{- /*
+The Deployment is helm-mcp-lib's (helm-mcp-lib.deployment). The chart adds
+toolchain-manager's arguments and, with authentication, the files they name:
+the configured sources, klaus-gateway's projected token and the GitHub App's
+client secret; the background job's GitHub token and the App's client as env.
+*/}}
+{{- include "toolchain-manager.normalize" . }}
+{{- $auth := eq (include "toolchain-manager.auth" .) "true" }}
+{{- $client := include "toolchain-manager.githubOAuthClient" . | fromJson }}
+{{- $args := include "toolchain-manager.args" . | fromYamlArray }}
+{{- $env := list }}
+{{- $volumeMounts := list }}
+{{- $volumes := list }}
+{{- if $auth }}
+{{- with .Values.updates.githubTokenSecretRef }}
+{{- if .name }}
+{{- $env = append $env (dict "name" "TOOLCHAIN_MANAGER_UPDATES_GITHUB_TOKEN" "valueFrom" (dict "secretKeyRef" (dict "name" .name "key" .key))) }}
+{{- end }}
+{{- end }}
+{{- with $client.id }}
+{{- $env = append $env (dict "name" "TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_ID" "value" .) }}
+{{- $env = append $env (dict "name" "TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_SECRET_FILE" "value" "/etc/toolchain-manager/github-oauth-client/client-secret") }}
+{{- end }}
+{{- with include "toolchain-manager.oauthIssuer" . }}
+{{- $host := (urlParse .).hostname }}
+{{- if and (hasPrefix "http://" .) (not (has $host (list "localhost" "127.0.0.1" "::1"))) }}
+{{- $env = append $env (dict "name" "OAUTH_ALLOW_INSECURE_HTTP" "value" "true") }}
+{{- end }}
+{{- end }}
+{{- $volumeMounts = append $volumeMounts (dict "name" "sources" "mountPath" "/etc/toolchain-manager/sources" "readOnly" true) }}
+{{- $volumes = append $volumes (dict "name" "sources" "configMap" (dict "name" (printf "%s-sources" (include "helm-mcp-lib.fullname" .)))) }}
+{{- if .Values.klausGateway.url }}
+{{- /* The manager's own identity toward klaus-gateway, verified there by TokenReview. */}}
+{{- $volumeMounts = append $volumeMounts (dict "name" "klaus-gateway-token" "mountPath" "/var/run/secrets/klaus-gateway" "readOnly" true) }}
+{{- $volumes = append $volumes (dict "name" "klaus-gateway-token" "projected" (dict "sources" (list (dict "serviceAccountToken" (dict "audience" .Values.klausGateway.audience "expirationSeconds" 600 "path" "token"))))) }}
+{{- end }}
+{{- with $client.secretKeyRef }}
+{{- $volumeMounts = append $volumeMounts (dict "name" "github-oauth-client" "mountPath" "/etc/toolchain-manager/github-oauth-client" "readOnly" true) }}
+{{- $volumes = append $volumes (dict "name" "github-oauth-client" "secret" (dict "secretName" .name "defaultMode" 0440 "items" (list (dict "key" .key "path" "client-secret")))) }}
+{{- end }}
+{{- end }}
+{{- /* The server reads the configured sources at start only. */}}
+{{- $annotations := dict "checksum/sources" (include (print $.Template.BasePath "/sources-configmap.yaml") . | sha256sum) }}
+{{ include "helm-mcp-lib.deployment" (dict "ctx" . "args" $args "env" $env "volumeMounts" $volumeMounts "volumes" $volumes "podAnnotations" $annotations) }}

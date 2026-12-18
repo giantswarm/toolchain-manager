@@ -1,22 +1,33 @@
-{{- $o := .Values.auth }}
-{{- $deprecated := dict
-  "auth.dex.issuerURL" (list $o.dex.issuerURL "the issuer of an oauth.resourceServer.trustedIssuers entry with openIDProvider: true")
-  "auth.dex.jwksURL" (list $o.dex.jwksURL "the jwksURI of an oauth.resourceServer.trustedIssuers entry")
-  "auth.dex.caSecret.name" (list $o.dex.caSecret.name "the certificateAuthority.secretKeyRef of an oauth.resourceServer.trustedIssuers entry")
-  "auth.trustedAudiences" (list $o.trustedAudiences "the audiences of an oauth.resourceServer.trustedIssuers entry")
-  "image.name" (list .Values.image.name "image.repository")
-  "registry.domain" (list .Values.registry.domain "image.registry")
-  "muster.mcpServer.requiredAudiences" (list .Values.muster.mcpServer.requiredAudiences "muster.mcpServer.auth.requiredAudiences") }}
-{{- $set := list }}
-{{- range $key := keys $deprecated | sortAlpha }}{{ if index $deprecated $key 0 }}{{ $set = append $set $key }}{{ end }}{{ end }}
-toolchain-manager serves its MCP endpoint at http://{{ include "name" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}{{ .Values.mcp.path }}
-{{- if ne (include "toolchain-manager.auth" .) "true" }}
-No trusted issuer is set: only the package and Dockerfile tools are served, to anyone who reaches the Service.
+{{- include "toolchain-manager.normalize" . }}
+{{- $service := include "helm-mcp-lib.service.values" . | fromJson }}
+{{- $mcp := include "helm-mcp-lib.mcp.values" . | fromJson }}
+{{- $server := include "helm-mcp-lib.musterMCPServer.values" . | fromJson }}
+{{- $auth := eq (include "toolchain-manager.auth" .) "true" }}
+{{- $client := include "toolchain-manager.githubOAuthClient" . | fromJson }}
+{{- $deprecated := (get .Values "__toolchainManagerNormalized").deprecated }}
+toolchain-manager serves its MCP endpoint at http://{{ include "helm-mcp-lib.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ int $service.port }}{{ $mcp.path }}
+{{- if not $auth }}
+
+No trusted issuer is set (oauth.resourceServer.trustedIssuers): only the package and Dockerfile tools are served, to anyone who reaches the Service.
+{{- else if $client.id }}
+
+The people connect the GitHub App at {{ include "toolchain-manager.oauthIssuer" . | trimSuffix "/" }}/connect/github; register {{ include "toolchain-manager.oauthIssuer" . | trimSuffix "/" }}/connect/github/callback as the App's callback URL.
+{{- else }}
+
+DEPRECATED: github.oauth.client is not set, so the GitHub App's grant is muster's ({{ .Values.github.grantApp }} in X-Muster-Grant-{{ .Values.github.grantApp }}). Set github.oauth.client.id and github.oauth.client.secretKeyRef: the manager then holds each person's grant itself.
 {{- end }}
-{{- if $set }}
+{{- if and $client.id (ne (include "helm-mcp-lib.oauth.values" . | fromJson).authorizationServer.storage.type "valkey") }}
+
+WARNING: the people's GitHub grants live in the pod's memory (oauth.authorizationServer.storage.type is not valkey): a restart or another replica loses them, and each person connects the App again.
+{{- end }}
+{{- if and $auth $server.auth.authorizationServer }}
+
+DEPRECATED: muster.mcpServer.auth.authorizationServer pins the registration to the GitHub App. Set github.oauth.client and remove the pin.
+{{- end }}
+{{- if $deprecated }}
 
 Deprecated values, still accepted:
-{{- range $set }}
-  {{ . }}: use {{ index $deprecated . 1 }}
+{{- range $key := keys $deprecated | sortAlpha }}
+  {{ $key }}: {{ with index $deprecated $key }}use {{ . }}{{ else }}ignored, remove it{{ end }}
 {{- end }}
 {{- end }}

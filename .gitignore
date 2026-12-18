@@ -1,0 +1,2 @@
+# helm dependency build (Chart.lock pins the version)
+/helm/toolchain-manager/charts/

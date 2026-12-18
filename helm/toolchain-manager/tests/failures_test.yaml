@@ -1,0 +1,61 @@
+# The values the chart refuses to render, each with the message that names
+# the fix. Only the Deployment calls the checks here, so the failure is its.
+#
+# Run with: helm unittest helm/toolchain-manager
+suite: render failures
+templates:
+  - templates/deployment.yaml
+  - templates/sources-configmap.yaml
+release:
+  name: toolchain-manager
+  namespace: agent-platform
+tests:
+  - it: needs an issuer or global.domain with a trusted issuer
+    set:
+      oauth:
+        resourceServer:
+          trustedIssuers:
+            - {issuer: https://dex.example.com, jwksURI: https://dex.example.com/keys, audiences: [muster], openIDProvider: true}
+    template: templates/deployment.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: oauth.authorizationServer.issuer is required
+
+  - it: needs an authorization server to advertise
+    set:
+      global: {domain: example.com}
+      oauth:
+        resourceServer:
+          trustedIssuers:
+            - {issuer: https://dex.example.com, jwksURI: https://dex.example.com/keys, audiences: [muster]}
+    template: templates/deployment.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "oauth.resourceServer.authorizationServers names no issuer"
+
+  - it: needs a trusted issuer for the App's client
+    set:
+      github:
+        oauth:
+          client:
+            id: Iv23liexample
+            secretKeyRef: {name: github-app}
+    template: templates/deployment.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: github.oauth.client needs oauth.enabled and oauth.resourceServer.trustedIssuers
+
+  - it: needs the App's client secret
+    set:
+      global: {domain: example.com}
+      oauth:
+        resourceServer:
+          trustedIssuers:
+            - {issuer: https://dex.example.com, jwksURI: https://dex.example.com/keys, audiences: [muster], openIDProvider: true}
+      github:
+        oauth:
+          client: {id: Iv23liexample}
+    template: templates/deployment.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: github.oauth.client.secretKeyRef.name is required

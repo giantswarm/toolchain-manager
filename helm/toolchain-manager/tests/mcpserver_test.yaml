@@ -2,7 +2,7 @@
 # "Allow all" preset, every tool of the release named), overridable per tool,
 # dropped with null, and bound by the values schema (Allow | Ask | Block per
 # tool, Allow | Ask | Block for the rule). The registration needs the
-# authenticated shape (auth.dex.issuerURL), the same values as ci/ci-values.yaml.
+# authenticated shape (a trusted issuer), the same values as ci/oauth-values.yaml.
 #
 # Run with: helm unittest helm/toolchain-manager
 suite: mcpserver tool approval
@@ -14,10 +14,10 @@ release:
 set:
   global:
     domain: example.com
-  auth:
-    dex:
-      issuerURL: https://dex.example.com
-    trustedAudiences: [muster]
+  oauth:
+    resourceServer:
+      trustedIssuers:
+        - {issuer: https://dex.example.com, jwksURI: https://dex.example.com/keys, audiences: [muster], openIDProvider: true}
   owners:
     groups: [admins]
   muster:

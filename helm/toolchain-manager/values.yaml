@@ -1,121 +1,7 @@
-# This file is a Helm values file for the toolchain-manager chart.
-#
-# To learn more about how to configure your app on your cluster
-# and override the default values in here, visit:
-#
-#   https://docs.giantswarm.io/tutorials/fleet-management/app-platform/app-configuration/#basic-values-merging-example
-#
-global:
-  # -- The installation's base domain. With it, the server's https URL
-  # (`oauth.authorizationServer.issuer`) defaults to
-  # `https://<name>.<global.domain>`.
-  domain: ""
-
-image:
-  # -- Image registry. Empty uses the deprecated `registry.domain`, else
-  # `gsoci.azurecr.io`.
-  registry: ""
-  # -- Image repository. Empty uses the deprecated `image.name`, else
-  # `giantswarm/toolchain-manager`.
-  repository: ""
-  # -- Image tag; empty is the chart's appVersion.
-  tag: ""
-  pullPolicy: IfNotPresent
-  # -- Deprecated: use `image.repository`.
-  name: ""
-registry:
-  # -- Deprecated: use `image.registry`.
-  domain: ""
-
-replicaCount: 1
-
-mcp:
-  # -- Path of the MCP endpoint.
-  path: /mcp
-  # -- Host header values the MCP endpoint is reached by beside its own
-  # (`MCP_ALLOWED_HOSTS`): a proxy in the same pod that keeps the public
-  # host. Also passed to mcp-go's DNS rebinding check.
-  allowedHosts: []  # @schema item: string
-  # -- Browser origins trusted for cross-origin requests to the MCP endpoint
-  # (`MCP_ALLOWED_ORIGINS`), each `https://host[:port]`: a web application on
-  # another origin.
-  allowedOrigins: []  # @schema item: string
-
-service:
-  port: 8080
-
-# How every MCP call is authenticated: muster forwards the person's Dex ID
-# token as its bearer (the MCPServer's `auth.forwardToken`), validated by
-# mcp-oauth as a resource server only. With a trusted issuer, every call needs
-# a valid token and the source tools are served; without one the package and
-# Dockerfile tools only are served, to anyone who reaches the Service.
-oauth:
-  # -- Authenticate every MCP call. Takes effect with a trusted issuer
-  # (`oauth.resourceServer.trustedIssuers` or the deprecated `auth.dex.*`);
-  # off, or without one, only the package and Dockerfile tools are served.
-  enabled: true
-  resourceServer:
-    # -- The main protected resource, by its full URL (`OAUTH_RESOURCE`).
-    # Empty uses the issuer.
-    resource: ""
-    # -- Issuers the protected resource metadata names as authorization
-    # servers (`OAUTH_AUTHORIZATION_SERVERS`); each must be a trusted issuer.
-    # Empty: the trusted issuers marked `openIDProvider`.
-    authorizationServers: []  # @schema item: string
-    # -- The issuers whose JWTs are accepted (`OAUTH_TRUSTED_ISSUERS`). A
-    # trust anchor: set it only from the release's own values or a
-    # GitOps-managed ConfigMap that only installation administrators write.
-    # Each entry: `issuer`, `jwksURI` and `audiences` (required),
-    # `subjectClaim` (`sub` or `email`), `acceptedTypHeaders`,
-    # `allowedClaims`, `allowPrivateIPJWKSHosts`, `openIDProvider` (true for
-    # the provider whose accepted bearers are used as ID tokens; the tools
-    # need one), and `certificateAuthority` with a `secretKeyRef` (`name`,
-    # `key`). Empty uses the deprecated `auth.dex.*` and
-    # `auth.trustedAudiences`.
-    trustedIssuers: []  # @schema item: object ; itemRequired: [issuer, jwksURI, audiences] ; itemProperties: {issuer: {type: string}, jwksURI: {type: string}, audiences: {type: array, minItems: 1, items: {type: string}}, subjectClaim: {type: string, enum: ['', sub, email]}, acceptedTypHeaders: {type: array, items: {type: string}}, allowedClaims: {type: object, additionalProperties: {type: string}}, allowPrivateIPJWKSHosts: {type: array, items: {type: string}}, openIDProvider: {type: boolean}, certificateAuthority: {type: object, additionalProperties: false, properties: {secretKeyRef: {type: object, additionalProperties: false, required: [name, key], properties: {name: {type: string}, key: {type: string}}}}}}
-    # -- Accept only tokens whose audience names this server's resource
-    # (`OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS`), as MCP requires. Off while the
-    # platform forwards ID tokens (giantswarm/giantswarm#39102).
-    requireResourceAccessTokens: false
-  authorizationServer:
-    # -- Always false: toolchain-manager runs no authorization server of its
-    # own (`OAUTH_ENABLE_AUTHORIZATION_SERVER=false`); the key keeps the
-    # values layout of the other MCP servers.
-    enabled: false  # @schema const: false
-    # -- Base URL of this server, its resource identifier in the protected
-    # resource metadata (`OAUTH_ISSUER`; https). Empty:
-    # `https://<name>.<global.domain>`; with neither set, a trusted issuer
-    # fails the render.
-    issuer: ""
-  # -- Deprecated. The server no longer calls other MCP tools.
-  requestStateSecret:
-    name: ""
-    key: key
-    previousKey: ""
-
-# Deprecated: use `oauth`. Each key keeps working; the install notes name the
-# ones a release sets.
-auth:
-  dex:
-    # -- Deprecated: the `issuer` of an `oauth.resourceServer.trustedIssuers`
-    # entry with `openIDProvider: true`.
-    issuerURL: ""
-    # -- Deprecated: the `jwksURI` of an `oauth.resourceServer.trustedIssuers`
-    # entry. Empty: `<issuerURL>/keys`.
-    jwksURL: ""
-    # -- Deprecated: the `certificateAuthority.secretKeyRef` of an
-    # `oauth.resourceServer.trustedIssuers` entry.
-    caSecret:
-      name: ""
-      key: ca.crt
-  # -- Deprecated: the `audiences` of an `oauth.resourceServer.trustedIssuers`
-  # entry. Together with `muster.mcpServer.auth.requiredAudiences`.
-  trustedAudiences: []
-  # -- Deprecated. The server no longer calls other MCP tools.
-  requestStateSecret:
-    name: ""
-    key: key
-    previousKey: ""
+# Defaults for toolchain-manager. The workload, OAuth, Service,
+# ServiceAccount, HTTPRoute, ServiceMonitor, muster registration and network
+# policy values come from helm-mcp-lib; each block references the library's
+# schema of that block, beside the deprecated keys the chart still maps.
 
 # -- The installation's owners, who approve a source a person adds once
 # before its toolchains are offered: Dex groups and verified emails. Without
@@ -138,17 +24,38 @@ sources:
 github:
   # -- GitHub API.
   api: https://api.github.com
-  # -- Provider App muster keeps the person's grant of the toolchain-manager's
-  # GitHub App as: muster attaches the person's token in
-  # `X-Muster-Grant-<app>` (an `aggregator.providerApps` entry of muster).
-  grantApp: github
   # -- Where a repository's owner installs the App,
   # https://github.com/apps/<slug>/installations/new; add_source names it.
   appInstallURL: ""
+  # -- The toolchain-manager's GitHub App as an OAuth client (RFC 6749): the
+  # manager keeps each person's grant of the App and asks for a missing one
+  # with a URL mode elicitation of `<oauth issuer>/connect/github`, where the
+  # person authorizes the App as themselves. Register
+  # `<oauth issuer>/connect/github/callback` as the App's callback URL.
+  # `client.id` is the App's client ID, `client.secretKeyRef` the Secret in
+  # the release namespace with its client secret. The grants are sealed with
+  # the OAuth encryption key (`oauth.encryptionKey`) and kept in the OAuth
+  # storage (`oauth.authorizationServer.storage`): in memory, a restart or
+  # another replica asks again. Needs a trusted issuer. Empty `client.id`: muster's grant (`grantApp`,
+  # deprecated).
+  oauth:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/githubOAuth.schema.json; skipProperties: true
+    client:
+      id: ""
+      secretKeyRef:
+        name: ""
+        key: clientSecret
+  # -- Deprecated: set `github.oauth.client`. Provider App muster keeps the
+  # person's grant of the toolchain-manager's GitHub App as: muster attaches
+  # the person's token in `X-Muster-Grant-<app>` (an
+  # `aggregator.providerApps` entry of muster), taken while the manager holds
+  # no grant of the person's own.
+  grantApp: github
 
 updates:
   # -- Optional Secret with a read-only GitHub token for background discovery
-  # of private toolchain repositories. Public sources need no credential.
+  # of private toolchain repositories
+  # (`TOOLCHAIN_MANAGER_UPDATES_GITHUB_TOKEN`). Public sources need no
+  # credential.
   githubTokenSecretRef:
     name: ""
     key: token
@@ -161,7 +68,7 @@ updates:
 # posted to a source's team channel. The manager calls it with its own
 # projected ServiceAccount token, which klaus-gateway admits when its
 # `reviews.allowedCallers` lists
-# `system:serviceaccount:<namespace>:toolchain-manager`. Empty `url` posts
+# `system:serviceaccount:<namespace>:<serviceAccount>`. Empty `url` posts
 # nothing: the mark stays in the tools.
 klausGateway:
   # -- Base URL, such as http://klaus-gateway.klaus-gateway.svc.cluster.local:8080.
@@ -174,192 +81,253 @@ crds:
   # chart never removes an added source.
   install: true
 
-muster:
-  # -- Deprecated. No outbound MCP endpoint is configured.
-  mcpUrl: ""
-  # -- Deprecated. No outbound tool prefix is configured.
-  agentManagerToolsPrefix: ""
-  mcpServer:
-    # -- Register this server with muster: an `MCPServer` in the release
-    # namespace, its tools `x_<name>_<tool>`. Needs a trusted issuer
-    # (`oauth.resourceServer.trustedIssuers`).
+# -- Deprecated: use `observability.metrics.serviceMonitor`. Each key set
+# here (`enabled`, `interval`, `labels`) replaces the one there.
+serviceMonitor: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/metrics.schema.json#/properties/serviceMonitor; skipProperties: true
+
+# OAuth 2.1 (mcp-oauth) as a resource server only, in helm-mcp-lib's `oauth`
+# layout: muster forwards the person's Dex ID token as every call's bearer,
+# accepted from `resourceServer.trustedIssuers`. With a trusted issuer, every
+# call needs a valid token and the source tools are served; without one, or
+# with `enabled: false`, only the package and Dockerfile tools are served, to
+# anyone who reaches the Service.
+oauth:
+  # -- Authenticate every MCP call; takes effect with a trusted issuer.
+  enabled: true
+  # -- The key mcp-oauth seals the GitHub grants, the connect flow and the
+  # requestState with. Empty `secretKeyRef.name`: the chart generates it and
+  # keeps it in `<fullname>-oauth-encryption-key`.
+  encryptionKey:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/oauth.schema.json#/properties/encryptionKey; skipProperties: true
+    secretKeyRef:
+      name: ""
+      key: encryption-key
+  # -- The resource server: `trustedIssuers` (the issuers whose tokens are
+  # accepted), `authorizationServers` (empty: the trusted issuers marked
+  # `openIDProvider`), `resource`. Resource access tokens (RFC 8707) are not
+  # required while the platform forwards ID tokens
+  # (giantswarm/giantswarm#39102).
+  resourceServer:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/oauth.schema.json#/properties/resourceServer; skipProperties: true
+    requireResourceAccessTokens: false
+  # -- Always off: toolchain-manager runs no authorization server.
+  # `issuer` is this server's https URL (OAUTH_ISSUER); empty:
+  # `https://<fullname>.<global.domain>`.
+  authorizationServer:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/oauth.schema.json#/properties/authorizationServer; skipProperties: true
     enabled: false
+  # -- Deprecated: use `oauth.encryptionKey.secretKeyRef`. `name` and `key`
+  # are taken as it while it is unset; `previousKey` is ignored.
+  requestStateSecret:
+    name: ""
+    key: key
+    previousKey: ""
+
+muster:
+  # -- Deprecated and ignored: no outbound MCP endpoint is configured.
+  mcpUrl: ""
+  # -- Deprecated and ignored: no outbound tool prefix is configured.
+  agentManagerToolsPrefix: ""
+  # The registration with muster, helm-mcp-lib's `muster.mcpServer`. muster
+  # forwards the person's Dex ID token (`auth.forwardToken`) and, without
+  # `github.oauth.client`, attaches its grant of the GitHub App,
+  # `github.grantApp` (deprecated), under `auth.providerApps`. Pinned to the
+  # App with `auth.authorizationServer` (deprecated), the bearer is the
+  # person's App token, the ID token arrives in `X-Muster-Id-Token` and the
+  # grant is filed under the person. Needs a trusted issuer.
+  mcpServer:
+    # -- Register this server with muster.
+    enabled: false  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/enabled
     # -- MCPServer name, the tools' prefix.
-    name: toolchain-manager
+    name: toolchain-manager  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/name
+    namespace: ""  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/namespace
     # -- Name the Dev Portal shows for this server.
-    displayName: Toolchain Manager
-    autoStart: true
-    description: "Toolchains for coding agents: sources, package search, binaries and the Dockerfile they are built from"
-    # -- Tool call timeout in seconds; 0 keeps muster's default.
-    timeout: 0
-    # -- How muster authenticates to this server. `forwardToken` makes muster
-    # forward the session's Dex ID token as every call's bearer, accepted
-    # through the OpenID Provider's trusted issuer entry. Leave it on: the
-    # server accepts only tokens of its trusted issuers. `requiredAudiences` are extra
-    # audiences muster requests at login, which that token then carries; the
-    # entry built from the deprecated `auth.dex.*` accepts them. Pinned to
-    # the App (`authorizationServer`), muster forwards the ID token in
-    # `X-Muster-Id-Token` instead.
-    auth:
-      forwardToken: true
-      requiredAudiences: []  # @schema item: string
-    # -- Deprecated: use `muster.mcpServer.auth.requiredAudiences`.
-    requiredAudiences: []
-    # -- Pin the registration to the toolchain-manager's GitHub App instead
-    # of `github.grantApp`'s provider App (the shape before muster kept
-    # provider Apps): issuer (https://github.com/apps/<id>), expectedIssuer,
-    # authorizationEndpoint, tokenEndpoint and clientCredentialsSecretRef
-    # (name, namespace, clientIdKey, clientSecretKey) of muster's
-    # `auth.authorizationServer`, `grantScope: subject`. The bearer is then
-    # the person's App token, the Dex ID token arrives in
-    # `X-Muster-Id-Token`, and a person without the grant is answered with
-    # the App's sign-in link. Empty: provider Apps.
-    authorizationServer: {}  # @schema additionalProperties: true
+    displayName: Toolchain Manager  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/displayName
+    description: "Toolchains for coding agents: sources, package search, binaries and the Dockerfile they are built from"  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/description
     # -- Labels added to (and overriding) the MCPServer's.
-    labels: {}
-    # -- The connector's tool approval (the MCPServer's `spec.approval`). Every tool
-    # of this release is listed explicitly ("Allow all" preset: a platform management
-    # server), so the connector arrives reviewed. `rule` covers tools without their
-    # own entry, new ones included. Values: Allow | Ask | Block (Block hides and
-    # refuses). Override per tool in installation values; `null` renders none (`{}`
-    # does not: Helm merges it into the default) and the connector runs every tool,
-    # shown as not reviewed. On a governed platform muster asks an agent caller before
-    # every tool not on its safe list, whatever these settings say; on a trusted
-    # platform these settings apply.
-    # Muster's built-in floor asks agents in both modes for `approve_source`.
-    # Needs a muster whose MCPServer CRD carries `spec.approval`. Details:
-    # https://github.com/giantswarm/agent-platform/blob/main/docs/tool-approval.md
-    approval:
-      # @schema enum: [Allow, Ask, Block]
+    labels:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/labels; skipProperties: true
+      agent-platform.giantswarm.io/tool-group: agent-platform
+    autoStart: true  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/autoStart
+    suspended: false  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/suspended
+    # -- Tool call timeout in seconds; 0 keeps muster's default.
+    timeout: 0  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/timeout
+    toolPrefix: ""  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/toolPrefix
+    # -- The connector's tool approval. Every tool of this release is listed
+    # explicitly ("Allow all" preset: a platform management server), so the
+    # connector arrives reviewed. `rule` covers tools without their own
+    # entry, new ones included. `null` renders no approval. Muster's built-in
+    # floor asks agents for `approve_source`.
+    approval:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/approval; skipProperties: true
       rule: Allow
-      # @schema maxProperties: 512; additionalProperties: {type: string, enum: [Allow, Ask, Block]}
       tools:
-        search_packages: Allow  # @schema enum: [Allow, Ask, Block]
-        add_packages: Allow  # @schema enum: [Allow, Ask, Block]
-        add_binary: Allow  # @schema enum: [Allow, Ask, Block]
-        init_source: Allow  # @schema enum: [Allow, Ask, Block]
-        list_sources: Allow  # @schema enum: [Allow, Ask, Block]
-        add_source: Allow  # @schema enum: [Allow, Ask, Block]
-        approve_source: Allow  # @schema enum: [Allow, Ask, Block]
-        remove_source: Allow  # @schema enum: [Allow, Ask, Block]
-        list_toolchains: Allow  # @schema enum: [Allow, Ask, Block]
-        describe_toolchain: Allow  # @schema enum: [Allow, Ask, Block]
-        create_toolchain: Allow  # @schema enum: [Allow, Ask, Block]
-        toolchain_build_status: Allow  # @schema enum: [Allow, Ask, Block]
-        update_toolchain: Allow  # @schema enum: [Allow, Ask, Block]
-        deprecate_toolchain: Allow  # @schema enum: [Allow, Ask, Block]
+        search_packages: Allow
+        add_packages: Allow
+        add_binary: Allow
+        init_source: Allow
+        list_sources: Allow
+        add_source: Allow
+        approve_source: Allow
+        remove_source: Allow
+        list_toolchains: Allow
+        describe_toolchain: Allow
+        create_toolchain: Allow
+        toolchain_build_status: Allow
+        update_toolchain: Allow
+        deprecate_toolchain: Allow
+    family: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/family; skipProperties: true
+    headers: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/headers; skipProperties: true
+    headersFrom: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/headersFrom
+    requestMeta: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/requestMeta; skipProperties: true
+    progress: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/progress; skipProperties: true
+    # -- How muster authenticates to this server (`forwardToken`,
+    # `requiredAudiences`, `authorizationServer`, ...).
+    auth: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/auth; skipProperties: true
+    # -- Deprecated: use `muster.mcpServer.auth.authorizationServer`, taken as
+    # it while that is unset.
+    authorizationServer: {}  # @schema additionalProperties: true
 
 observability:
-  otel:
-    # -- OTLP endpoint traces are exported to, e.g.
-    # `http://otlp-gateway.kube-system.svc:4318`. Empty exports nothing; the
-    # W3C propagator still carries an inbound traceparent.
-    endpoint: ""
-    # -- OTLP protocol.
-    protocol: http/protobuf  # @schema enum: [grpc, http/protobuf]
-    # -- OTEL_EXPORTER_OTLP_HEADERS, e.g. `X-Scope-OrgID=giantswarm` for a
-    # multi-tenant collector.
-    headers: ""
-    # -- Appended to the downward-API k8s.namespace.name, k8s.pod.name and
-    # k8s.node.name in OTEL_RESOURCE_ATTRIBUTES, e.g.
-    # `deployment.environment=glean`.
-    resourceAttributes: ""
-    # -- OTEL_TRACES_SAMPLER. The parent-based samplers follow the caller's
-    # sampling decision.
-    sampler: parentbased_traceidratio
-    # -- OTEL_TRACES_SAMPLER_ARG: the ratio of root traces sampled.
-    samplerArg: "0.1"
-  metrics:
-    # -- Serve Prometheus metrics on `GET /metrics` of the `metrics` port:
-    # `mcp_server_operation_duration_seconds` per tool. Off,
-    # `OTEL_METRICS_EXPORTER=none`: nothing is served.
-    enabled: true
-    # -- Port of the metrics listener, apart from the MCP port so the OAuth
-    # guard never covers it.
-    port: 9464
+  # -- OpenTelemetry export, OTLP over HTTP/protobuf by default; set
+  # `protocol: grpc` for a gRPC collector.
+  otel:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/otel.schema.json; skipProperties: true
+    protocol: http/protobuf
+  # -- The metrics endpoint and its ServiceMonitor
+  # (`serviceMonitor.enabled`, `interval`, `labels`).
+  metrics: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/metrics.schema.json; skipProperties: true
 
-serviceMonitor:
-  # -- Render a ServiceMonitor for the `metrics` port. Also needs
-  # `observability.metrics.enabled`.
-  enabled: false
-  # -- Scrape interval; empty uses the Prometheus Operator default.
-  interval: ""
-  # -- Labels on the ServiceMonitor, beside the chart's own. The Giant Swarm
-  # observability platform routes a scrape to a Mimir tenant by
-  # `observability.giantswarm.io/tenant`; a monitor without it writes to no
-  # tenant.
-  labels:  # @schema additionalProperties: true
-    observability.giantswarm.io/tenant: giantswarm
-
-httpRoute:
-  # -- Expose the service through a Gateway API HTTPRoute.
-  enabled: false
-  # -- parentRefs of the HTTPRoute (required when enabled).
-  parentRefs: []  # @schema item: object ; itemProperties: {name: {type: string}, namespace: {type: string}, sectionName: {type: string}, kind: {type: string}, group: {type: string}, port: {type: integer}}
-  # -- Hostnames matched by the route.
-  hostnames: []
-  # -- Annotations on the HTTPRoute.
-  annotations: {}  # @schema additionalProperties: true
-  # -- Labels on the HTTPRoute.
-  labels: {}  # @schema additionalProperties: true
-
+# The NetworkPolicy, off by default: on Cilium without
+# `policy-cidr-match-mode: nodes` an `ipBlock` never matches the API server on
+# the control-plane nodes, so the source tools and updates lose it; use
+# `ciliumNetworkPolicy` there. The chart adds egress to klaus-gateway, to each
+# trusted issuer's JWKS, to the GitHub API and to the OTLP collector when they
+# are not on 443: the Service's namespace for an in-cluster
+# `<svc>.<namespace>.svc` host, every address otherwise.
 networkPolicy:
-  # -- Create a Kubernetes NetworkPolicy for the pod, restricting its ingress
-  # and egress. Off by default: on Cilium without
-  # `policy-cidr-match-mode: nodes`, an `ipBlock` never matches the API
-  # server on the control-plane nodes, so `allowKubeAPI` cannot reach it and
-  # the source tools and updates stop. Turn it on where the API server is
-  # outside the cluster or listed in `egressCIDRs`.
-  enabled: false
-  # -- NetworkPolicy peers allowed to reach the MCP port. Pod selectors alone
-  # match the release namespace.
-  gatewayPeers:  # @schema item: object ; itemProperties: {podSelector: {type: object, additionalProperties: true}, namespaceSelector: {type: object, additionalProperties: true}, ipBlock: {type: object, additionalProperties: true}}
-    - podSelector:
-        matchLabels:
-          app.kubernetes.io/name: muster
-    - podSelector:
-        matchLabels:
-          app.kubernetes.io/name: agentgateway
-  # -- Additional namespaces allowed to reach the MCP port. Each allows all
-  # its pods (label kubernetes.io/metadata.name).
-  ingressNamespaces: []
-  # -- Extra egress CIDRs, such as the API server's addresses.
-  egressCIDRs: []
-  # -- Allow egress to the Kubernetes API server on 443 and 6443 (the source
-  # tools and the updates' ConfigMap).
+  # -- Render the NetworkPolicy.
+  enabled: false  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/networkPolicy.schema.json#/properties/enabled
+  # -- NetworkPolicyIngressRules: muster and agentgateway on `http`,
+  # alloy-metrics on `metrics`.
+  ingress:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/networkPolicy.schema.json#/properties/ingress
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: muster
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: agentgateway
+      ports:
+        - port: http
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: alloy
+              app.kubernetes.io/instance: alloy-metrics
+      ports:
+        - port: metrics
+          protocol: TCP
+  # -- NetworkPolicyEgressRules: 443 everywhere (GitHub, the OCI registries,
+  # the Alpine mirror, Dex) and 6443 (the Kubernetes API).
+  egress:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/networkPolicy.schema.json#/properties/egress
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - port: 443
+          protocol: TCP
+        - port: 6443
+          protocol: TCP
+  # -- Deprecated: list the peers in `ingress`. Replace the peers allowed to
+  # reach the MCP port.
+  gatewayPeers: []  # @schema item: object; itemProperties: {podSelector: {type: object, additionalProperties: true}, namespaceSelector: {type: object, additionalProperties: true}, ipBlock: {type: object, additionalProperties: true}}
+  # -- Deprecated: list the peers in `ingress`. Namespaces whose pods may
+  # reach the MCP port.
+  ingressNamespaces: []  # @schema item: string
+  # -- Deprecated: list the peers in `ingress`. Replace the peers allowed to
+  # scrape metrics.
+  metricsPeers: []  # @schema item: object; itemProperties: {podSelector: {type: object, additionalProperties: true}, namespaceSelector: {type: object, additionalProperties: true}, ipBlock: {type: object, additionalProperties: true}}
+  # -- Deprecated: list the peers in `ingress`. Namespaces whose pods may
+  # scrape metrics.
+  metricsNamespaces: []  # @schema item: string
+  # -- Deprecated: edit `egress`. false drops port 6443 from `egress`.
   allowKubeAPI: true
-  # -- NetworkPolicy peers allowed to scrape metrics.
-  metricsPeers:  # @schema item: object ; itemProperties: {podSelector: {type: object, additionalProperties: true}, namespaceSelector: {type: object, additionalProperties: true}, ipBlock: {type: object, additionalProperties: true}}
-    - namespaceSelector:
-        matchLabels:
-          kubernetes.io/metadata.name: kube-system
-      podSelector:
-        matchLabels:
-          app.kubernetes.io/name: alloy
-          app.kubernetes.io/instance: alloy-metrics
-  # -- Additional namespaces allowed to scrape metrics. Each allows all its
-  # pods.
-  metricsNamespaces: []
+  # -- Deprecated: add the rules to `egress`. Each CIDR becomes an egress
+  # rule.
+  egressCIDRs: []  # @schema item: string
 
-resources:
+# -- The CiliumNetworkPolicy, off by default. Ingress is helm-mcp-lib's
+# default. Egress: 443 to the world entity (GitHub, the OCI registries, the
+# Alpine mirror, Dex) and the kube-apiserver entity on 443 and 6443. The chart
+# adds the same derived egress as for `networkPolicy`.
+ciliumNetworkPolicy:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/ciliumNetworkPolicy.schema.json; skipProperties: true
+  enabled: false
+  egress:
+    - toEntities:
+        - world
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "6443"
+              protocol: TCP
+
+# -- The server's requests, below helm-mcp-lib's defaults; the limits are the
+# library's.
+resources:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/resources.schema.json; skipProperties: true
   requests:
     cpu: 20m
     memory: 64Mi
-  limits:
-    memory: 256Mi
 
-# The image's own user, giantswarm (1000), which its /etc/passwd lists: a UID
-# without an entry has no user name for the process.
-podSecurityContext:
-  runAsNonRoot: true
+# -- The pod's security context over helm-mcp-lib's: the image runs as the
+# named user giantswarm, which `runAsNonRoot` checks only by its numeric IDs.
+podSecurityContext:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/podSecurityContext.schema.json; skipProperties: true
   runAsUser: 1000
   runAsGroup: 1000
-  seccompProfile:
-    type: RuntimeDefault
 
-securityContext:
-  allowPrivilegeEscalation: false
-  readOnlyRootFilesystem: true
-  capabilities:
-    drop:
-      - ALL
+# -- The container's security context over helm-mcp-lib's, with the same IDs.
+securityContext:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/securityContext.schema.json; skipProperties: true
+  runAsUser: 1000
+  runAsGroup: 1000
+
+# The workload's other values, helm-mcp-lib's, each over the library's default.
+nameOverride: ""
+fullnameOverride: ""
+image: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/image.schema.json; skipProperties: true
+imagePullSecrets: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/imagePullSecrets.schema.json
+replicaCount: 1  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/replicaCount.schema.json
+revisionHistoryLimit: 3  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/revisionHistoryLimit.schema.json
+strategy: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/strategy.schema.json; skipProperties: true
+serviceAccount: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/serviceAccount.schema.json; skipProperties: true
+service: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/service.schema.json; skipProperties: true
+mcp: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/mcp.schema.json; skipProperties: true
+httpRoute: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/httpRoute.schema.json; skipProperties: true
+podAnnotations: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/podAnnotations.schema.json; skipProperties: true
+podLabels: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/podLabels.schema.json; skipProperties: true
+goSettings: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/goSettings.schema.json; skipProperties: true
+nodeSelector: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/nodeSelector.schema.json; skipProperties: true
+tolerations: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/tolerations.schema.json
+affinity: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/affinity.schema.json; skipProperties: true
+topologySpreadConstraints: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/topologySpreadConstraints.schema.json
+priorityClassName: ""  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/priorityClassName.schema.json
+lifecycle: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/lifecycle.schema.json; skipProperties: true
+livenessProbe: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/livenessProbe.schema.json; skipProperties: true
+readinessProbe: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/readinessProbe.schema.json; skipProperties: true
+startupProbe: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/startupProbe.schema.json; skipProperties: true
+args: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/args.schema.json
+extraArgs: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/extraArgs.schema.json
+extraEnv: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/extraEnv.schema.json
+extraEnvFrom: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/extraEnvFrom.schema.json
+volumes: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/volumes.schema.json
+volumeMounts: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/volumeMounts.schema.json
+initContainers: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/initContainers.schema.json
+extraContainers: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/extraContainers.schema.json
+
+# The key Helm adds for the helm-mcp-lib dependency; its templates read the
+# chart's own values, not this.
+helm-mcp-lib: {}  # @schema additionalProperties: true

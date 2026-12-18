@@ -27,5 +27,9 @@ verify-generate: generate ## Fail when the generated API files differ from api/.
 ##@ Helm
 
 .PHONY: helm-unittest
-helm-unittest: ## Run the helm-unittest suites in helm/toolchain-manager/tests/.
+helm-unittest: helm-dependencies ## Run the helm-unittest suites in helm/toolchain-manager/tests/.
 	helm unittest helm/toolchain-manager
+
+.PHONY: helm-dependencies
+helm-dependencies: ## Fetch the chart's dependencies at the versions Chart.lock pins.
+	helm dependency build --skip-refresh helm/toolchain-manager
