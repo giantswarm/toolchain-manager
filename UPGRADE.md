@@ -9,7 +9,7 @@ renames each `Next` to its version.
 
 ## Next — Shared libraries
 
-The chart renders through helm-mcp-lib 0.13.0, and each library block is
+The chart renders through helm-mcp-lib 0.14.0, and each library block is
 validated by the library's schema of that block. The keys deprecated in 0.6.0
 are removed. The keys below marked deprecated are still accepted for this
 release, mapped onto the new ones and named in the install notes; move them
@@ -41,7 +41,7 @@ before the next release.
   A person without a grant is asked to connect at
   `<oauth issuer>/connect/github` with an MCP URL elicitation. The connect
   flow keeps its state in sealed cookies, so any replica serves it, but
-  without Valkey storage (`oauth.authorizationServer.storage.type: valkey`)
+  without Valkey storage (`oauth.storage.type: valkey`)
   the grants live in each pod's memory: a restart or another replica asks
   again, and the install notes warn.
 - **OAuth encryption key.** With a trusted issuer the pod always reads

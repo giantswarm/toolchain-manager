@@ -149,8 +149,7 @@ tests:
   - it: does not warn about memory with Valkey storage
     set:
       oauth:
-        authorizationServer:
-          storage: {type: valkey, valkey: {address: valkey:6379}}
+        storage: {type: valkey, valkey: {address: valkey:6379}}
       github:
         oauth:
           client:

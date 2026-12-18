@@ -16,9 +16,9 @@ The people connect the GitHub App at {{ include "toolchain-manager.oauthIssuer" 
 
 DEPRECATED: github.oauth.client is not set, so the GitHub App's grant is muster's ({{ .Values.github.grantApp }} in X-Muster-Grant-{{ .Values.github.grantApp }}). Set github.oauth.client.id and github.oauth.client.secretKeyRef: the manager then holds each person's grant itself.
 {{- end }}
-{{- if and $client.id (ne (include "helm-mcp-lib.oauth.values" . | fromJson).authorizationServer.storage.type "valkey") }}
+{{- if and $client.id (ne (include "helm-mcp-lib.oauth.storage" . | fromJson).type "valkey") }}
 
-WARNING: the people's GitHub grants live in the pod's memory (oauth.authorizationServer.storage.type is not valkey): a restart or another replica loses them, and each person connects the App again.
+WARNING: the people's GitHub grants live in the pod's memory (oauth.storage.type is not valkey): a restart or another replica loses them, and each person connects the App again.
 {{- end }}
 {{- if and $auth $server.auth.authorizationServer }}
 

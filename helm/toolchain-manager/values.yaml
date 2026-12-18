@@ -35,10 +35,10 @@ github:
   # `client.id` is the App's client ID, `client.secretKeyRef` the Secret in
   # the release namespace with its client secret. The grants are sealed with
   # the OAuth encryption key (`oauth.encryptionKey`) and kept in the OAuth
-  # storage (`oauth.authorizationServer.storage`): in memory, a restart or
-  # another replica asks again. Needs a trusted issuer. Empty `client.id`: muster's grant (`grantApp`,
+  # storage (`oauth.storage`): in memory, a restart or another replica asks
+  # again. Needs a trusted issuer. Empty `client.id`: muster's grant (`grantApp`,
   # deprecated).
-  oauth:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/githubOAuth.schema.json; skipProperties: true
+  oauth:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/githubOAuth.schema.json; skipProperties: true
     client:
       id: ""
       secretKeyRef:
@@ -83,7 +83,7 @@ crds:
 
 # -- Deprecated: use `observability.metrics.serviceMonitor`. Each key set
 # here (`enabled`, `interval`, `labels`) replaces the one there.
-serviceMonitor: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/metrics.schema.json#/properties/serviceMonitor; skipProperties: true
+serviceMonitor: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/metrics.schema.json#/properties/serviceMonitor; skipProperties: true
 
 # OAuth 2.1 (mcp-oauth) as a resource server only, in helm-mcp-lib's `oauth`
 # layout: muster forwards the person's Dex ID token as every call's bearer,
@@ -97,21 +97,26 @@ oauth:
   # -- The key mcp-oauth seals the GitHub grants, the connect flow and the
   # requestState with. Empty `secretKeyRef.name`: the chart generates it and
   # keeps it in `<fullname>-oauth-encryption-key`.
-  encryptionKey:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/oauth.schema.json#/properties/encryptionKey; skipProperties: true
+  encryptionKey:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/oauth.schema.json#/properties/encryptionKey; skipProperties: true
     secretKeyRef:
       name: ""
       key: encryption-key
+  # -- Where the server keeps the people's GitHub grants: `memory` (the
+  # default) loses them on every restart and keeps them per pod; set
+  # `type: valkey` with `valkey.address` and its credentials.
+  storage:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/oauth.schema.json#/properties/storage; skipProperties: true
+    type: memory
   # -- The resource server: `trustedIssuers` (the issuers whose tokens are
   # accepted), `authorizationServers` (empty: the trusted issuers marked
   # `openIDProvider`), `resource`. Resource access tokens (RFC 8707) are not
   # required while the platform forwards ID tokens
   # (giantswarm/giantswarm#39102).
-  resourceServer:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/oauth.schema.json#/properties/resourceServer; skipProperties: true
+  resourceServer:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/oauth.schema.json#/properties/resourceServer; skipProperties: true
     requireResourceAccessTokens: false
   # -- Always off: toolchain-manager runs no authorization server.
   # `issuer` is this server's https URL (OAUTH_ISSUER); empty:
   # `https://<fullname>.<global.domain>`.
-  authorizationServer:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/oauth.schema.json#/properties/authorizationServer; skipProperties: true
+  authorizationServer:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/oauth.schema.json#/properties/authorizationServer; skipProperties: true
     enabled: false
   # -- Deprecated: use `oauth.encryptionKey.secretKeyRef`. `name` and `key`
   # are taken as it while it is unset; `previousKey` is ignored.
@@ -134,27 +139,27 @@ muster:
   # grant is filed under the person. Needs a trusted issuer.
   mcpServer:
     # -- Register this server with muster.
-    enabled: false  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/enabled
+    enabled: false  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/enabled
     # -- MCPServer name, the tools' prefix.
-    name: toolchain-manager  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/name
-    namespace: ""  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/namespace
+    name: toolchain-manager  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/name
+    namespace: ""  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/namespace
     # -- Name the Dev Portal shows for this server.
-    displayName: Toolchain Manager  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/displayName
-    description: "Toolchains for coding agents: sources, package search, binaries and the Dockerfile they are built from"  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/description
+    displayName: Toolchain Manager  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/displayName
+    description: "Toolchains for coding agents: sources, package search, binaries and the Dockerfile they are built from"  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/description
     # -- Labels added to (and overriding) the MCPServer's.
-    labels:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/labels; skipProperties: true
+    labels:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/labels; skipProperties: true
       agent-platform.giantswarm.io/tool-group: agent-platform
-    autoStart: true  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/autoStart
-    suspended: false  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/suspended
+    autoStart: true  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/autoStart
+    suspended: false  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/suspended
     # -- Tool call timeout in seconds; 0 keeps muster's default.
-    timeout: 0  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/timeout
-    toolPrefix: ""  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/toolPrefix
+    timeout: 0  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/timeout
+    toolPrefix: ""  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/toolPrefix
     # -- The connector's tool approval. Every tool of this release is listed
     # explicitly ("Allow all" preset: a platform management server), so the
     # connector arrives reviewed. `rule` covers tools without their own
     # entry, new ones included. `null` renders no approval. Muster's built-in
     # floor asks agents for `approve_source`.
-    approval:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/approval; skipProperties: true
+    approval:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/approval; skipProperties: true
       rule: Allow
       tools:
         search_packages: Allow
@@ -171,14 +176,14 @@ muster:
         toolchain_build_status: Allow
         update_toolchain: Allow
         deprecate_toolchain: Allow
-    family: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/family; skipProperties: true
-    headers: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/headers; skipProperties: true
-    headersFrom: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/headersFrom
-    requestMeta: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/requestMeta; skipProperties: true
-    progress: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/progress; skipProperties: true
+    family: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/family; skipProperties: true
+    headers: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/headers; skipProperties: true
+    headersFrom: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/headersFrom
+    requestMeta: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/requestMeta; skipProperties: true
+    progress: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/progress; skipProperties: true
     # -- How muster authenticates to this server (`forwardToken`,
     # `requiredAudiences`, `authorizationServer`, ...).
-    auth: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/auth; skipProperties: true
+    auth: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/auth; skipProperties: true
     # -- Deprecated: use `muster.mcpServer.auth.authorizationServer`, taken as
     # it while that is unset.
     authorizationServer: {}  # @schema additionalProperties: true
@@ -186,11 +191,11 @@ muster:
 observability:
   # -- OpenTelemetry export, OTLP over HTTP/protobuf by default; set
   # `protocol: grpc` for a gRPC collector.
-  otel:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/otel.schema.json; skipProperties: true
+  otel:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/otel.schema.json; skipProperties: true
     protocol: http/protobuf
   # -- The metrics endpoint and its ServiceMonitor
   # (`serviceMonitor.enabled`, `interval`, `labels`).
-  metrics: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/metrics.schema.json; skipProperties: true
+  metrics: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/metrics.schema.json; skipProperties: true
 
 # The NetworkPolicy, off by default: on Cilium without
 # `policy-cidr-match-mode: nodes` an `ipBlock` never matches the API server on
@@ -201,10 +206,10 @@ observability:
 # `<svc>.<namespace>.svc` host, every address otherwise.
 networkPolicy:
   # -- Render the NetworkPolicy.
-  enabled: false  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/networkPolicy.schema.json#/properties/enabled
+  enabled: false  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/networkPolicy.schema.json#/properties/enabled
   # -- NetworkPolicyIngressRules: muster and agentgateway on `http`,
   # alloy-metrics on `metrics`.
-  ingress:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/networkPolicy.schema.json#/properties/ingress
+  ingress:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/networkPolicy.schema.json#/properties/ingress
     - from:
         - podSelector:
             matchLabels:
@@ -228,7 +233,7 @@ networkPolicy:
           protocol: TCP
   # -- NetworkPolicyEgressRules: 443 everywhere (GitHub, the OCI registries,
   # the Alpine mirror, Dex) and 6443 (the Kubernetes API).
-  egress:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/networkPolicy.schema.json#/properties/egress
+  egress:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/networkPolicy.schema.json#/properties/egress
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
@@ -259,7 +264,7 @@ networkPolicy:
 # default. Egress: 443 to the world entity (GitHub, the OCI registries, the
 # Alpine mirror, Dex) and the kube-apiserver entity on 443 and 6443. The chart
 # adds the same derived egress as for `networkPolicy`.
-ciliumNetworkPolicy:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/ciliumNetworkPolicy.schema.json; skipProperties: true
+ciliumNetworkPolicy:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/ciliumNetworkPolicy.schema.json; skipProperties: true
   enabled: false
   egress:
     - toEntities:
@@ -279,54 +284,54 @@ ciliumNetworkPolicy:  # @schema $ref: https://raw.githubusercontent.com/giantswa
 
 # -- The server's requests, below helm-mcp-lib's defaults; the limits are the
 # library's.
-resources:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/resources.schema.json; skipProperties: true
+resources:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/resources.schema.json; skipProperties: true
   requests:
     cpu: 20m
     memory: 64Mi
 
 # -- The pod's security context over helm-mcp-lib's: the image runs as the
 # named user giantswarm, which `runAsNonRoot` checks only by its numeric IDs.
-podSecurityContext:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/podSecurityContext.schema.json; skipProperties: true
+podSecurityContext:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/podSecurityContext.schema.json; skipProperties: true
   runAsUser: 1000
   runAsGroup: 1000
 
 # -- The container's security context over helm-mcp-lib's, with the same IDs.
-securityContext:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/securityContext.schema.json; skipProperties: true
+securityContext:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/securityContext.schema.json; skipProperties: true
   runAsUser: 1000
   runAsGroup: 1000
 
 # The workload's other values, helm-mcp-lib's, each over the library's default.
 nameOverride: ""
 fullnameOverride: ""
-image: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/image.schema.json; skipProperties: true
-imagePullSecrets: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/imagePullSecrets.schema.json
-replicaCount: 1  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/replicaCount.schema.json
-revisionHistoryLimit: 3  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/revisionHistoryLimit.schema.json
-strategy: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/strategy.schema.json; skipProperties: true
-serviceAccount: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/serviceAccount.schema.json; skipProperties: true
-service: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/service.schema.json; skipProperties: true
-mcp: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/mcp.schema.json; skipProperties: true
-httpRoute: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/httpRoute.schema.json; skipProperties: true
-podAnnotations: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/podAnnotations.schema.json; skipProperties: true
-podLabels: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/podLabels.schema.json; skipProperties: true
-goSettings: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/goSettings.schema.json; skipProperties: true
-nodeSelector: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/nodeSelector.schema.json; skipProperties: true
-tolerations: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/tolerations.schema.json
-affinity: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/affinity.schema.json; skipProperties: true
-topologySpreadConstraints: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/topologySpreadConstraints.schema.json
-priorityClassName: ""  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/priorityClassName.schema.json
-lifecycle: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/lifecycle.schema.json; skipProperties: true
-livenessProbe: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/livenessProbe.schema.json; skipProperties: true
-readinessProbe: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/readinessProbe.schema.json; skipProperties: true
-startupProbe: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/startupProbe.schema.json; skipProperties: true
-args: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/args.schema.json
-extraArgs: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/extraArgs.schema.json
-extraEnv: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/extraEnv.schema.json
-extraEnvFrom: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/extraEnvFrom.schema.json
-volumes: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/volumes.schema.json
-volumeMounts: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/volumeMounts.schema.json
-initContainers: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/initContainers.schema.json
-extraContainers: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/2cb4964a571054ec25734113cbf44ebc2aa21f87/helm/helm-mcp-lib/schemas/extraContainers.schema.json
+image: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/image.schema.json; skipProperties: true
+imagePullSecrets: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/imagePullSecrets.schema.json
+replicaCount: 1  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/replicaCount.schema.json
+revisionHistoryLimit: 3  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/revisionHistoryLimit.schema.json
+strategy: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/strategy.schema.json; skipProperties: true
+serviceAccount: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/serviceAccount.schema.json; skipProperties: true
+service: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/service.schema.json; skipProperties: true
+mcp: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/mcp.schema.json; skipProperties: true
+httpRoute: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/httpRoute.schema.json; skipProperties: true
+podAnnotations: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/podAnnotations.schema.json; skipProperties: true
+podLabels: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/podLabels.schema.json; skipProperties: true
+goSettings: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/goSettings.schema.json; skipProperties: true
+nodeSelector: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/nodeSelector.schema.json; skipProperties: true
+tolerations: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/tolerations.schema.json
+affinity: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/affinity.schema.json; skipProperties: true
+topologySpreadConstraints: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/topologySpreadConstraints.schema.json
+priorityClassName: ""  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/priorityClassName.schema.json
+lifecycle: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/lifecycle.schema.json; skipProperties: true
+livenessProbe: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/livenessProbe.schema.json; skipProperties: true
+readinessProbe: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/readinessProbe.schema.json; skipProperties: true
+startupProbe: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/startupProbe.schema.json; skipProperties: true
+args: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/args.schema.json
+extraArgs: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/extraArgs.schema.json
+extraEnv: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/extraEnv.schema.json
+extraEnvFrom: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/extraEnvFrom.schema.json
+volumes: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/volumes.schema.json
+volumeMounts: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/volumeMounts.schema.json
+initContainers: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/initContainers.schema.json
+extraContainers: []  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/extraContainers.schema.json
 
 # The key Helm adds for the helm-mcp-lib dependency; its templates read the
 # chart's own values, not this.
