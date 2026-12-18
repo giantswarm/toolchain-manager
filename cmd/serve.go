@@ -281,7 +281,8 @@ func (o serveOptions) kube() (client.Client, error) {
 // outdated toolchains, posting into the sources' team channels through
 // klaus-gateway when it is named.
 func (o serveOptions) updates(ctx context.Context, svc *api.Service, gh *github.Client, kube client.Client) {
-	updater := &update.Updater{Packages: svc.Sources, Writer: svc.Writer, Binaries: svc.Binaries, GitHub: gh, Token: os.Getenv("GITHUB_TOKEN")}
+	token := envRenamed(updatesTokenEnv, "TOOLCHAIN_UPDATES_GITHUB_TOKEN", "GITHUB_TOKEN")
+	updater := &update.Updater{Packages: svc.Sources, Writer: svc.Writer, Binaries: svc.Binaries, GitHub: gh, Token: token}
 	watch := &update.Watch{Updater: updater, Client: kube, Namespace: o.namespace, Name: o.updatesConfigMap}
 	svc.Toolchains.Updater, svc.Toolchains.Updates = updater, watch
 	if o.gatewayURL != "" {
@@ -289,7 +290,7 @@ func (o serveOptions) updates(ctx context.Context, svc *api.Service, gh *github.
 			Timeout: 20 * time.Second, Transport: otelhttp.NewTransport(http.DefaultTransport),
 		}}
 	}
-	go svc.Toolchains.RunUpdateDiscovery(ctx, os.Getenv("TOOLCHAIN_UPDATES_GITHUB_TOKEN"), o.updatesInterval)
+	go svc.Toolchains.RunUpdateDiscovery(ctx, token, o.updatesInterval)
 }
 
 // urlElicitor asks a caller to open the GitHub App's connect URL. Its
@@ -303,4 +304,24 @@ func urlElicitor() (*api.Elicitor, error) {
 		return nil, errors.New("the GitHub App's grants need OAUTH_ENCRYPTION_KEY")
 	}
 	return urlelicitationmcpgo.New(sealer, urlelicitationmcpgo.WithLogger(slog.Default()))
+}
+
+// updatesTokenEnv holds the background job's read-only GitHub token, which
+// reads the sources' releases and the binaries' newest releases; without it
+// public repositories are read anonymously.
+const updatesTokenEnv = "TOOLCHAIN_MANAGER_UPDATES_GITHUB_TOKEN" //nolint:gosec // G101: a variable name, not a credential
+
+// envRenamed reads name, else the first of its deprecated names that is set,
+// with a warning naming the replacement.
+func envRenamed(name string, deprecated ...string) string {
+	if value := os.Getenv(name); value != "" {
+		return value
+	}
+	for _, old := range deprecated {
+		if value := os.Getenv(old); value != "" {
+			slog.Warn("deprecated environment variable: set its replacement", "variable", old, "replacement", name)
+			return value
+		}
+	}
+	return ""
 }
