@@ -4,7 +4,7 @@
 # add_packages and add_binary output its tests pin) and init_source's example
 # toolchain are built and checked with giantswarm/agent-toolchains' contract
 # check beside each Harness image they declare, at the commit the source
-# template pins (internal/source.ContractRef).
+# template pins (internal/scaffold.ContractRef).
 name: Toolchain contract
 
 on:
@@ -28,7 +28,7 @@ jobs:
 
       - name: The contract check's commit
         id: ref
-        run: echo "ref=$(sed -n 's/^const ContractRef = "\([0-9a-f]*\)"$/\1/p' internal/source/source.go)" >>"$GITHUB_OUTPUT"
+        run: echo "ref=$(sed -n 's/^const ContractRef = "\([0-9a-f]*\)"$/\1/p' internal/scaffold/scaffold.go)" >>"$GITHUB_OUTPUT"
 
       - name: Checkout the contract check
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

@@ -6,7 +6,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
-	"github.com/giantswarm/toolchain-manager/internal/toolchains"
+	"github.com/giantswarm/toolchain-manager/internal/toolchain"
 )
 
 // Toolchain tool names.
@@ -26,7 +26,7 @@ const updateInstructions = " A background job checks the pins of every toolchain
 const deprecateInstructions = " deprecate_toolchain takes a toolchain, or one version, out of the offered list, so no new Session starts on it; use the session manager to inspect usage before confirming. Its image stays, so those Sessions keep resuming."
 
 // addToolchainTools registers the toolchain tools.
-func addToolchainTools(s *mcpserver.MCPServer, c *toolchains.Catalog) {
+func addToolchainTools(s *mcpserver.MCPServer, c *toolchain.Catalog) {
 	t := &toolchainTools{c: c}
 	source := mcp.WithString("source", mcp.Description("Only this source: its name or repository (owner/name), as list_sources shows it"))
 	hints := []mcp.ToolOption{
@@ -37,7 +37,7 @@ func addToolchainTools(s *mcpserver.MCPServer, c *toolchains.Catalog) {
 	}
 
 	s.AddTool(mcp.NewTool(ToolListToolchains, append([]mcp.ToolOption{
-		mcp.WithOutputSchema[toolchains.ListResult](),
+		mcp.WithOutputSchema[toolchain.ListResult](),
 		mcp.WithDescription("Read-only. List the toolchains the installation offers: every toolchain an offered source (list_sources) has published, which its CI does only once it keeps the toolchain contract, and nobody deprecated. Each with its source, the newest offered version with its image <registry>/<name>:X.Y.Z, its published versions (newest first) and under published each of them with its image, when it was published, and its release link. agent-manager's start_session takes a toolchain at any version listed here, the newest when none is named, and refuses any other. A source your sign-in does not reach is listed under unreachable. Answers status grant_required while you have not granted the toolchain-manager's GitHub App in muster."),
 		mcp.WithString("name", mcp.Description("Only this toolchain")),
 		mcp.WithArray("names", mcp.WithStringItems(), mcp.Description("Only these toolchains. Omit to list all names. Use either name or names.")),
@@ -99,7 +99,7 @@ func addToolchainTools(s *mcpserver.MCPServer, c *toolchains.Catalog) {
 	), t.deprecate)
 }
 
-type toolchainTools struct{ c *toolchains.Catalog }
+type toolchainTools struct{ c *toolchain.Catalog }
 
 func (t *toolchainTools) list(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	name := req.GetString("name", "")
@@ -114,7 +114,7 @@ func (t *toolchainTools) list(ctx context.Context, req mcp.CallToolRequest) (*mc
 			return mcp.NewToolResultError("use either name or names"), nil
 		}
 	}
-	res, err := t.c.List(ctx, toolchains.ListOptions{
+	res, err := t.c.List(ctx, toolchain.ListOptions{
 		Source: req.GetString("source", ""), Name: name, Names: names, Deprecated: req.GetBool("deprecated", false),
 	})
 	if err != nil {
@@ -148,7 +148,7 @@ func (t *toolchainTools) describe(ctx context.Context, req mcp.CallToolRequest) 
 }
 
 func (t *toolchainTools) deprecate(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	res, err := t.c.Deprecate(ctx, toolchains.DeprecateInput{
+	res, err := t.c.Deprecate(ctx, toolchain.DeprecateInput{
 		Name: req.GetString("name", ""), Version: req.GetString("version", ""), Source: req.GetString("source", ""),
 		Reason: req.GetString("reason", ""), Confirm: req.GetBool("confirm", false), Restore: req.GetBool("restore", false),
 	})

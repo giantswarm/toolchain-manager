@@ -1,4 +1,4 @@
-package toolchains
+package toolchain
 
 import (
 	"context"
@@ -12,11 +12,11 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
 
+	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
 	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/identity"
-	"github.com/giantswarm/toolchain-manager/internal/sources"
-	"github.com/giantswarm/toolchain-manager/internal/toolchain"
-	"github.com/giantswarm/toolchain-manager/internal/updates"
+	"github.com/giantswarm/toolchain-manager/internal/source"
+	"github.com/giantswarm/toolchain-manager/internal/update"
 )
 
 // An update is a pull request with new pins, opened as the person on the
@@ -75,22 +75,22 @@ func (c *Catalog) checkUpdates(ctx context.Context, token string) error {
 		if !offered {
 			continue
 		}
-		watched := updates.Watched{
+		watched := update.Watched{
 			Source: newest.Source, Repository: newest.Repository, Toolchain: newest.Name,
 			Version: newest.Version, ReleaseURL: newest.ReleaseURL, Team: newest.team, SlackChannel: newest.channel,
 		}
-		key := updates.Key(newest.Repository, newest.Name)
+		key := update.Key(newest.Repository, newest.Name)
 		if c.Updates.IsCurrent(ctx, watched) {
 			active[key] = true
 			continue
 		}
 		tag := newest.Name + "/" + newest.Version
-		dockerfile, err := c.GitHub.File(ctx, token, newest.Repository, dockerfilePath(newest.Name), tag)
+		content, err := c.GitHub.File(ctx, token, newest.Repository, dockerfilePath(newest.Name), tag)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s at %s: %w", newest.Repository, tag, err))
 			continue
 		}
-		if spec, err := toolchain.Read(dockerfile); err == nil {
+		if spec, err := dockerfile.Read(content); err == nil {
 			watched.Spec = &spec
 		}
 		c.Updates.Observe(ctx, watched)
@@ -108,15 +108,15 @@ type UpdateResult struct {
 
 // Update is an update's pull request.
 type Update struct {
-	Toolchain  string           `json:"toolchain"`
-	Source     string           `json:"source"`
-	Repository string           `json:"repository"`
-	From       string           `json:"from"`
-	Changes    []updates.Change `json:"changes"`
-	Major      bool             `json:"major"`
-	Pull       int              `json:"pull"`
-	PullURL    string           `json:"pullURL"`
-	Branch     string           `json:"branch"`
+	Toolchain  string          `json:"toolchain"`
+	Source     string          `json:"source"`
+	Repository string          `json:"repository"`
+	From       string          `json:"from"`
+	Changes    []update.Change `json:"changes"`
+	Major      bool            `json:"major"`
+	Pull       int             `json:"pull"`
+	PullURL    string          `json:"pullURL"`
+	Branch     string          `json:"branch"`
 	// AutoMerge: GitHub merges it once its required reviews and checks
 	// pass.
 	AutoMerge bool `json:"autoMerge"`
@@ -155,8 +155,8 @@ func (c *Catalog) Update(ctx context.Context, ref, name string, only []string) (
 	if err != nil {
 		return UpdateResult{}, fmt.Errorf("read %s at %s in %s: %w", path, tag, t.Repository, err)
 	}
-	spec, err := toolchain.Read(current)
-	if errors.Is(err, toolchain.ErrHandWritten) {
+	spec, err := dockerfile.Read(current)
+	if errors.Is(err, dockerfile.ErrHandWritten) {
 		return UpdateResult{}, fmt.Errorf("toolchain %s %s is hand-written: the manager does not edit it, its source's Renovate or a person updates it", t.Name, t.Version)
 	}
 	if err != nil {
@@ -165,7 +165,7 @@ func (c *Catalog) Update(ctx context.Context, ref, name string, only []string) (
 	updater := *c.Updater
 	updater.Token = token
 	plan, err := updater.Plan(ctx, spec, only)
-	if errors.Is(err, updates.ErrUpToDate) {
+	if errors.Is(err, update.ErrUpToDate) {
 		return UpdateResult{Answer: Answer{Message: fmt.Sprintf("toolchain %s %s is %v", t.Name, t.Version, err)}}, nil
 	}
 	if err != nil {
@@ -202,7 +202,7 @@ func (u *openedUpdate) message() string {
 	return msg
 }
 
-func (c *Catalog) openUpdate(ctx context.Context, token string, src sources.Source, t Toolchain, released []byte, plan updates.Plan) (*openedUpdate, error) {
+func (c *Catalog) openUpdate(ctx context.Context, token string, src source.Source, t Toolchain, released []byte, plan update.Plan) (*openedUpdate, error) {
 	repo, err := c.GitHub.Repository(ctx, token, src.Repository)
 	if errors.Is(err, github.ErrNotFound) {
 		return nil, fmt.Errorf("the toolchain-manager's GitHub App does not reach %s with your sign-in: it is not installed there, or you have no access", src.Repository)
@@ -267,7 +267,7 @@ func (c *Catalog) openUpdate(ctx context.Context, token string, src sources.Sour
 
 // updateTitle is the squash subject, which sets the release's bump: a major
 // pin a breaking change, a minor one a feature, patches a fix.
-func updateTitle(name string, plan updates.Plan) string {
+func updateTitle(name string, plan update.Plan) string {
 	kind := "fix"
 	switch {
 	case plan.Major():
@@ -281,7 +281,7 @@ func updateTitle(name string, plan updates.Plan) string {
 }
 
 // minor reports whether a change moves a minor version.
-func minor(c updates.Change) bool {
+func minor(c update.Change) bool {
 	return segment(c.From, 1) != segment(c.To, 1)
 }
 
@@ -294,7 +294,7 @@ func segment(v string, i int) string {
 	return ""
 }
 
-func changeList(changes []updates.Change) string {
+func changeList(changes []update.Change) string {
 	const shown = 3
 	parts := make([]string, 0, shown)
 	for i, c := range changes {
@@ -307,7 +307,7 @@ func changeList(changes []updates.Change) string {
 	return strings.Join(parts, ", ")
 }
 
-func updateBody(t Toolchain, plan updates.Plan) string {
+func updateBody(t Toolchain, plan update.Plan) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Updates the `%s` toolchain from %s, opened with the toolchain-manager's `update_toolchain`: its pins only, its tools, Harnesses and egress unchanged.\n\n", t.Name, t.Version)
 	b.WriteString("| | Pinned | Updated to |\n|---|---|---|\n")

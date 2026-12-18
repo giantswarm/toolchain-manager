@@ -20,8 +20,8 @@ import (
 	"github.com/giantswarm/toolchain-manager/internal/identity"
 	"github.com/giantswarm/toolchain-manager/internal/packages"
 	"github.com/giantswarm/toolchain-manager/internal/packages/alpine"
-	"github.com/giantswarm/toolchain-manager/internal/sources"
-	"github.com/giantswarm/toolchain-manager/internal/toolchains"
+	"github.com/giantswarm/toolchain-manager/internal/source"
+	"github.com/giantswarm/toolchain-manager/internal/toolchain"
 )
 
 func TestSourceToolsAnswerAsTheCaller(t *testing.T) {
@@ -42,14 +42,14 @@ func TestSourceToolsAnswerAsTheCaller(t *testing.T) {
 	if err = v1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	svc := &Service{ToolchainSources: &sources.Manager{
+	svc := &Service{ToolchainSources: &source.Manager{
 		Client:    fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.ToolchainSource{}).Build(),
 		Namespace: "agent-platform",
-		Owners:    sources.Owners{Groups: []string{"platform-admins"}},
+		Owners:    source.Owners{Groups: []string{"platform-admins"}},
 		GitHub:    &github.Client{API: gh.URL, HTTP: gh.Client()},
 		GrantApp:  "github",
 	}}
-	svc.Toolchains = &toolchains.Catalog{Sources: svc.ToolchainSources, GitHub: svc.ToolchainSources.GitHub}
+	svc.Toolchains = &toolchain.Catalog{Sources: svc.ToolchainSources, GitHub: svc.ToolchainSources.GitHub}
 	if svc.Sources, err = packages.NewRegistry(alpine.New(alpine.Config{Fetcher: alpine.DirFetcher("../packages/alpine/testdata/apkindex")})); err != nil {
 		t.Fatal(err)
 	}
@@ -88,9 +88,9 @@ func TestSourceToolsAnswerAsTheCaller(t *testing.T) {
 	dev := identity.ContextWith(context.Background(), &identity.Identity{Subject: "d", Email: "dev@lab.local", EmailVerified: true})
 	args := map[string]any{"repository": "acme/tools", "registry": "registry.acme.io/toolchains", "slackChannel": "#team-tools"}
 
-	var res sources.AddResult
+	var res source.AddResult
 	callAs(t, c, dev, ToolAddSource, args, &res)
-	if res.Status != sources.StatusGrantRequired || len(res.Apps) != 1 || res.Apps[0] != "github" {
+	if res.Status != source.StatusGrantRequired || len(res.Apps) != 1 || res.Apps[0] != "github" {
 		t.Errorf("without the grant: %+v", res)
 	}
 
@@ -100,7 +100,7 @@ func TestSourceToolsAnswerAsTheCaller(t *testing.T) {
 	}
 
 	admin := identity.ContextWith(context.Background(), &identity.Identity{Subject: "a", Email: "admin@lab.local", EmailVerified: true, Groups: []string{"platform-admins"}})
-	var approved sources.Source
+	var approved source.Source
 	callAs(t, c, admin, ToolApproveSource, map[string]any{"source": "acme/tools"}, &approved)
 	if !approved.Offered || approved.ApprovedBy != "admin@lab.local" {
 		t.Errorf("approved: %+v", approved)
@@ -112,7 +112,7 @@ func TestSourceToolsAnswerAsTheCaller(t *testing.T) {
 		t.Errorf("list: %+v", list)
 	}
 
-	var offered toolchains.ListResult
+	var offered toolchain.ListResult
 	callAs(t, c, identity.ContextWithGrant(dev, "grant"), ToolListToolchains, nil, &offered)
 	if len(offered.Toolchains) != 1 || offered.Toolchains[0].Name != "jq" || offered.Toolchains[0].Image != "registry.acme.io/toolchains/jq:0.2.0" {
 		t.Errorf("list_toolchains: %+v", offered)
@@ -137,7 +137,7 @@ func TestSourceToolsAnswerAsTheCaller(t *testing.T) {
 		_, err = wireClient.Initialize(t.Context(), init)
 		require.NoError(t, err)
 
-		var result toolchains.ListResult
+		var result toolchain.ListResult
 		callAs(t, wireClient, t.Context(), ToolListToolchains, nil, &result)
 		require.Empty(t, result.Status)
 		require.Len(t, result.Toolchains, 1)
@@ -150,7 +150,7 @@ func TestSourceToolsAnswerAsTheCaller(t *testing.T) {
 		require.Empty(t, result.Toolchains)
 	})
 
-	var removed sources.Source
+	var removed source.Source
 	callAs(t, c, dev, ToolRemoveSource, map[string]any{"source": "acme-tools"}, &removed)
 	callAs(t, c, dev, ToolListSources, nil, &list)
 	if len(list.Sources) != 0 {

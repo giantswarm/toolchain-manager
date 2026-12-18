@@ -1,4 +1,4 @@
-package toolchains
+package toolchain
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 
 	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/registry"
-	"github.com/giantswarm/toolchain-manager/internal/sources"
+	"github.com/giantswarm/toolchain-manager/internal/source"
 )
 
 // fakeSource is acme/tools as GitHub answers the token "grant": main at
@@ -266,7 +266,7 @@ func TestCreateHoldsAHandWrittenDockerfileToItsName(t *testing.T) {
 		t.Errorf("create without push access = %v", err)
 	}
 	none, err := c.Create(as(""), "", "jq", strings.ReplaceAll(handWritten, `name="go"`, `name="jq"`))
-	if err != nil || none.Status != sources.StatusGrantRequired {
+	if err != nil || none.Status != source.StatusGrantRequired {
 		t.Errorf("without the grant = %+v, %v", none, err)
 	}
 }
@@ -395,7 +395,7 @@ func TestBuildStatusRefuses(t *testing.T) {
 		})
 	}
 	none, err := c.BuildStatus(as(""), "", "jq", 0, false)
-	if err != nil || none.Status != sources.StatusGrantRequired {
+	if err != nil || none.Status != source.StatusGrantRequired {
 		t.Errorf("without the grant = %+v, %v", none, err)
 	}
 	two := newCatalog(t, platform)

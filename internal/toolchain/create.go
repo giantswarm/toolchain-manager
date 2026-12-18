@@ -1,4 +1,4 @@
-package toolchains
+package toolchain
 
 import (
 	"context"
@@ -7,10 +7,10 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
 	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/identity"
-	"github.com/giantswarm/toolchain-manager/internal/sources"
-	"github.com/giantswarm/toolchain-manager/internal/toolchain"
+	"github.com/giantswarm/toolchain-manager/internal/source"
 )
 
 // labelName is the toolchain's name label, which the contract check holds
@@ -43,19 +43,19 @@ type CreateResult struct {
 }
 
 // Create opens a pull request, as the person, that adds the toolchain
-// dockerfile declares to the offered source ref names: its Dockerfile at
+// the Dockerfile content declares to the offered source ref names: its Dockerfile at
 // toolchains/<name>/Dockerfile on the branch toolchain/<name>. A Dockerfile
 // the manager wrote names its toolchain; a hand-written one is held to
 // name by its io.giantswarm.toolchain.name label. A toolchain the source
 // already has, or one with an open pull request, is refused.
-func (c *Catalog) Create(ctx context.Context, ref, name, dockerfile string) (CreateResult, error) {
+func (c *Catalog) Create(ctx context.Context, ref, name, content string) (CreateResult, error) {
 	name = strings.TrimSpace(name)
 	written := true
-	spec, err := toolchain.Read([]byte(dockerfile))
+	spec, err := dockerfile.Read([]byte(content))
 	switch {
-	case errors.Is(err, toolchain.ErrHandWritten) && name == "":
+	case errors.Is(err, dockerfile.ErrHandWritten) && name == "":
 		return CreateResult{}, errors.New("name the toolchain: a hand-written Dockerfile does not name it")
-	case errors.Is(err, toolchain.ErrHandWritten):
+	case errors.Is(err, dockerfile.ErrHandWritten):
 		written = false
 	case err != nil:
 		return CreateResult{}, err
@@ -67,7 +67,7 @@ func (c *Catalog) Create(ctx context.Context, ref, name, dockerfile string) (Cre
 	if !namePattern.MatchString(name) {
 		return CreateResult{}, fmt.Errorf("toolchain name %q: want [a-z0-9-], the directory toolchains/<name>", name)
 	}
-	if declared := finalLabels(dockerfile)[labelName]; declared != name {
+	if declared := finalLabels(content)[labelName]; declared != name {
 		return CreateResult{}, fmt.Errorf("the Dockerfile's final stage labels %s %q, want %q: the contract check holds it to the toolchain's directory", labelName, declared, name)
 	}
 	src, err := c.one(ctx, ref)
@@ -78,7 +78,7 @@ func (c *Catalog) Create(ctx context.Context, ref, name, dockerfile string) (Cre
 	if !ok {
 		return CreateResult{Answer: c.grantRequired()}, nil
 	}
-	created, err := c.open(ctx, token, src, name, dockerfile)
+	created, err := c.open(ctx, token, src, name, content)
 	if errors.Is(err, github.ErrRefused) {
 		return CreateResult{Answer: c.grantRequired()}, nil
 	}
@@ -91,7 +91,7 @@ func (c *Catalog) Create(ctx context.Context, ref, name, dockerfile string) (Cre
 		created.PullURL, name, src.Repository, src.Registry, name)}}, nil
 }
 
-func (c *Catalog) open(ctx context.Context, token string, src sources.Source, name, dockerfile string) (*Created, error) {
+func (c *Catalog) open(ctx context.Context, token string, src source.Source, name, content string) (*Created, error) {
 	repo, err := c.GitHub.Repository(ctx, token, src.Repository)
 	if errors.Is(err, github.ErrNotFound) {
 		return nil, fmt.Errorf("the toolchain-manager's GitHub App does not reach %s with your sign-in: it is not installed there, or you have no access", src.Repository)
@@ -135,10 +135,10 @@ func (c *Catalog) open(ctx context.Context, token string, src sources.Source, na
 		return nil, fmt.Errorf("branch %s: %w", branch, err)
 	}
 	title := fmt.Sprintf("feat(%s): add the %s toolchain", name, name)
-	if err := c.GitHub.PutFile(ctx, token, src.Repository, branch, path, title, "", []byte(dockerfile)); err != nil {
+	if err := c.GitHub.PutFile(ctx, token, src.Repository, branch, path, title, "", []byte(content)); err != nil {
 		return nil, fmt.Errorf("commit %s: %w", path, err)
 	}
-	pr, err := c.GitHub.CreatePull(ctx, token, src.Repository, branch, repo.DefaultBranch, title, pullBody(name, src, dockerfile))
+	pr, err := c.GitHub.CreatePull(ctx, token, src.Repository, branch, repo.DefaultBranch, title, pullBody(name, src, content))
 	if err != nil {
 		return nil, fmt.Errorf("open the pull request: %w", err)
 	}
@@ -149,8 +149,8 @@ func (c *Catalog) open(ctx context.Context, token string, src sources.Source, na
 }
 
 // pullBody describes the toolchain the pull request adds.
-func pullBody(name string, src sources.Source, dockerfile string) string {
-	d := Declare([]byte(dockerfile))
+func pullBody(name string, src source.Source, content string) string {
+	d := Declare([]byte(content))
 	var b strings.Builder
 	fmt.Fprintf(&b, "Adds the `%s` toolchain, opened with the toolchain-manager's `create_toolchain`.\n\n", name)
 	fmt.Fprintf(&b, "- Harnesses: %s\n", strings.Join(d.Harnesses, ", "))
@@ -165,14 +165,14 @@ func pullBody(name string, src sources.Source, dockerfile string) string {
 }
 
 // one returns the offered source ref names, or the only offered one.
-func (c *Catalog) one(ctx context.Context, ref string) (sources.Source, error) {
+func (c *Catalog) one(ctx context.Context, ref string) (source.Source, error) {
 	offered, err := c.offered(ctx, ref)
 	if err != nil {
-		return sources.Source{}, err
+		return source.Source{}, err
 	}
 	switch len(offered) {
 	case 0:
-		return sources.Source{}, errors.New("the installation offers no source: add_source adds one")
+		return source.Source{}, errors.New("the installation offers no source: add_source adds one")
 	case 1:
 		return offered[0], nil
 	}
@@ -180,5 +180,5 @@ func (c *Catalog) one(ctx context.Context, ref string) (sources.Source, error) {
 	for i, s := range offered {
 		names[i] = s.Name
 	}
-	return sources.Source{}, fmt.Errorf("name the source, one of %s", strings.Join(names, ", "))
+	return source.Source{}, fmt.Errorf("name the source, one of %s", strings.Join(names, ", "))
 }

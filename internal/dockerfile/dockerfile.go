@@ -1,4 +1,4 @@
-// Package toolchain writes a toolchain's Dockerfile from the packages and
+// Package dockerfile writes a toolchain's Dockerfile from the packages and
 // binaries a person picked: a build stage that installs them under the
 // toolchain's mount directory and writes a wrapper per tool in bin/, then a
 // scratch image of that directory with the io.giantswarm.toolchain labels
@@ -6,7 +6,7 @@
 // its spec line, so the manager reads them back to change the toolchain; a
 // Dockerfile without it, or one whose text no longer matches its checksum
 // line, is hand-written, the advanced mode, and is not edited.
-package toolchain
+package dockerfile
 
 import (
 	"crypto/sha256"

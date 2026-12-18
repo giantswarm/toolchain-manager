@@ -8,7 +8,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
-	"github.com/giantswarm/toolchain-manager/internal/sources"
+	"github.com/giantswarm/toolchain-manager/internal/source"
 )
 
 // Source tool names.
@@ -22,7 +22,7 @@ const (
 const sourcesInstructions = " The installation's toolchain sources are the repositories its configuration names and the ones people add: list_sources shows them with whether their toolchains are offered. add_source adds a GitHub repository you maintain, on which its owner installed the toolchain-manager's GitHub App (the grant), with the Slack channel of the team that owns it; the installation's owner approves a new source once (approve_source) before its toolchains are offered. remove_source removes an added one."
 
 // addSourceTools registers the source tools.
-func addSourceTools(s *mcpserver.MCPServer, m *sources.Manager) {
+func addSourceTools(s *mcpserver.MCPServer, m *source.Manager) {
 	t := &sourceTools{m: m}
 	ref := mcp.WithString("source", mcp.Required(), mcp.Description("The source's name or repository (owner/name), as list_sources shows it"))
 
@@ -65,11 +65,11 @@ func addSourceTools(s *mcpserver.MCPServer, m *sources.Manager) {
 	), t.remove)
 }
 
-type sourceTools struct{ m *sources.Manager }
+type sourceTools struct{ m *source.Manager }
 
 // SourcesResult is list_sources' answer.
 type SourcesResult struct {
-	Sources []sources.Source `json:"sources"`
+	Sources []source.Source `json:"sources"`
 }
 
 func (t *sourceTools) list(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -85,7 +85,7 @@ func (t *sourceTools) list(ctx context.Context, _ mcp.CallToolRequest) (*mcp.Cal
 }
 
 func (t *sourceTools) add(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	var in sources.AddInput
+	var in source.AddInput
 	if err := req.BindArguments(&in); err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}

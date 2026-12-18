@@ -1,4 +1,4 @@
-package toolchains
+package toolchain
 
 import (
 	"context"
@@ -15,16 +15,16 @@ import (
 
 	"github.com/giantswarm/toolchain-manager/api/v1alpha1"
 	"github.com/giantswarm/toolchain-manager/internal/binaries"
+	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
 	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/packages"
 	"github.com/giantswarm/toolchain-manager/internal/packages/alpine"
-	"github.com/giantswarm/toolchain-manager/internal/toolchain"
-	"github.com/giantswarm/toolchain-manager/internal/updates"
+	"github.com/giantswarm/toolchain-manager/internal/update"
 )
 
 // newUpdater checks against the recorded Alpine indexes and a GitHub whose
 // golangci-lint's latest release is latest.
-func newUpdater(t *testing.T, latest string) *updates.Updater {
+func newUpdater(t *testing.T, latest string) *update.Updater {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/repos/golangci/golangci-lint/releases/latest" {
@@ -49,20 +49,20 @@ func newUpdater(t *testing.T, latest string) *updates.Updater {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &updates.Updater{Packages: reg, Writer: toolchain.Writer{Sources: reg}, Binaries: binaries.Resolver{API: srv.URL, Client: srv.Client()},
+	return &update.Updater{Packages: reg, Writer: dockerfile.Writer{Sources: reg}, Binaries: binaries.Resolver{API: srv.URL, Client: srv.Client()},
 		GitHub: &github.Client{API: srv.URL, HTTP: srv.Client()}}
 }
 
 // lintDockerfile is a written toolchain lint: helm at helm, golangci-lint at
 // golangci.
-func lintDockerfile(t *testing.T, u *updates.Updater, helm, golangci string) string {
+func lintDockerfile(t *testing.T, u *update.Updater, helm, golangci string) string {
 	t.Helper()
 	v := strings.TrimPrefix(golangci, "v")
 	asset := func(arch string) binaries.Asset {
 		return binaries.Asset{Arch: arch, SHA256: strings.Repeat("1", 64),
 			URL: "https://github.com/golangci/golangci-lint/releases/download/" + golangci + "/golangci-lint-" + v + "-linux-" + arch + ".tar.gz"}
 	}
-	d, err := u.Writer.Write(toolchain.Spec{
+	d, err := u.Writer.Write(dockerfile.Spec{
 		Name: "lint", Source: "alpine", Branch: "v3.24", Harnesses: []string{"kagent"},
 		Packages: []packages.Pin{{Name: "helm", Version: helm}},
 		Binaries: []binaries.Binary{{Name: "golangci-lint", Version: golangci, From: "golangci/golangci-lint", Assets: []binaries.Asset{asset("amd64"), asset("arm64")}}},
@@ -122,7 +122,7 @@ func TestUpdateOpensAMinorUpdateThatMergesOnceReviewedAndGreen(t *testing.T) {
 		!strings.Contains(pr["body"].(string), "| binary `golangci-lint` | v2.14.0 | v2.15.0 |") {
 		t.Errorf("pull request = %+v", pr)
 	}
-	committed, err := toolchain.Read([]byte(f.files["toolchain-update/lint:toolchains/lint/Dockerfile"]))
+	committed, err := dockerfile.Read([]byte(f.files["toolchain-update/lint:toolchains/lint/Dockerfile"]))
 	if err != nil || committed.Packages[0].Version != "3.19.0-r9" || committed.Binaries[0].Version != "v2.15.0" {
 		t.Errorf("committed spec = %+v, %v", committed, err)
 	}
@@ -191,7 +191,7 @@ func TestListAndDescribeCarryTheOutdatedMark(t *testing.T) {
 		t.Fatal(err)
 	}
 	notified := &noticeLog{}
-	c.Updates = &updates.Watch{Updater: c.Updater, Client: fake.NewClientBuilder().WithScheme(scheme).Build(), Namespace: ns,
+	c.Updates = &update.Watch{Updater: c.Updater, Client: fake.NewClientBuilder().WithScheme(scheme).Build(), Namespace: ns,
 		Name: "toolchain-manager-updates", Notifier: notified}
 	ctx := as("grant")
 

@@ -1,4 +1,4 @@
-package toolchains
+package toolchain
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/identity"
 	"github.com/giantswarm/toolchain-manager/internal/registry"
-	"github.com/giantswarm/toolchain-manager/internal/sources"
+	"github.com/giantswarm/toolchain-manager/internal/source"
 )
 
 // Build states of a toolchain's pull request, from its opening to its
@@ -112,7 +112,7 @@ func (c *Catalog) BuildStatus(ctx context.Context, ref, name string, pull int, w
 	return StatusResult{Build: b, Answer: Answer{Message: b.message()}}, nil
 }
 
-func (c *Catalog) build(ctx context.Context, token string, src sources.Source, name string, number int) (*Build, error) {
+func (c *Catalog) build(ctx context.Context, token string, src source.Source, name string, number int) (*Build, error) {
 	b := &Build{Toolchain: name, Source: src.Name, Repository: src.Repository}
 	var pr github.PullRequest
 	var err error
@@ -160,7 +160,7 @@ func (c *Catalog) build(ctx context.Context, token string, src sources.Source, n
 // its CI pushes the image (giantswarm/agent-toolchains' tag pipeline), so
 // published waits for the image and for every job to pass; a registry that
 // does not answer anonymously, or not at all, leaves it to the jobs.
-func (c *Catalog) merged(ctx context.Context, token string, src sources.Source, b *Build) error {
+func (c *Catalog) merged(ctx context.Context, token string, src source.Source, b *Build) error {
 	tags, err := c.GitHub.TagsAt(ctx, token, src.Repository, b.Toolchain+"/v", b.Commit)
 	if err != nil && !errors.Is(err, github.ErrNotFound) {
 		return err

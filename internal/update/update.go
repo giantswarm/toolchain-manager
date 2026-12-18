@@ -1,10 +1,10 @@
-// Package updates keeps toolchains current: it reads the newest version a
+// Package update keeps toolchains current: it reads the newest version a
 // package source and a binary's GitHub releases offer for every pin of a
 // Dockerfile the manager wrote, names the outdated ones with their new
 // versions, and writes the toolchain's Dockerfile with the new pins. An
 // update changes versions only: the toolchain's tools, Harnesses and
 // declared egress stay as they are.
-package updates
+package update
 
 import (
 	"context"
@@ -16,9 +16,9 @@ import (
 	"unicode"
 
 	"github.com/giantswarm/toolchain-manager/internal/binaries"
+	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
 	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/packages"
-	"github.com/giantswarm/toolchain-manager/internal/toolchain"
 )
 
 // Kinds of a pin.
@@ -58,7 +58,7 @@ type BinaryResolver interface {
 // Updater checks and updates the pins of a Dockerfile the manager wrote.
 type Updater struct {
 	Packages *packages.Registry
-	Writer   toolchain.Writer
+	Writer   dockerfile.Writer
 	Binaries BinaryResolver
 	// GitHub reads a binary's latest release; Token authenticates it, empty
 	// asks anonymously.
@@ -67,7 +67,7 @@ type Updater struct {
 }
 
 // Check reads the newest version of every pin of spec.
-func (u *Updater) Check(ctx context.Context, spec toolchain.Spec) (Status, error) {
+func (u *Updater) Check(ctx context.Context, spec dockerfile.Spec) (Status, error) {
 	st := Status{Outdated: []Change{}}
 	if len(spec.Packages) > 0 {
 		src, err := u.Packages.Get(spec.Source)
@@ -129,9 +129,9 @@ func packageVersion(ctx context.Context, src packages.Source, branch, name strin
 // Plan is an update: the changes it makes and the toolchain's Dockerfile
 // with them.
 type Plan struct {
-	Changes    []Change       `json:"changes"`
-	Spec       toolchain.Spec `json:"spec"`
-	Dockerfile []byte         `json:"-"`
+	Changes    []Change        `json:"changes"`
+	Spec       dockerfile.Spec `json:"spec"`
+	Dockerfile []byte          `json:"-"`
 }
 
 // Major reports whether any change is a major one.
@@ -145,7 +145,7 @@ var ErrUpToDate = errors.New("up to date")
 // Plan checks spec and writes its Dockerfile with the new pins: every
 // outdated one, or those only names. The build stage's base is re-pinned to
 // the package source's for the branch.
-func (u *Updater) Plan(ctx context.Context, spec toolchain.Spec, only []string) (Plan, error) {
+func (u *Updater) Plan(ctx context.Context, spec dockerfile.Spec, only []string) (Plan, error) {
 	st, err := u.Check(ctx, spec)
 	if err != nil {
 		return Plan{}, err
@@ -192,14 +192,14 @@ func (u *Updater) Plan(ctx context.Context, spec toolchain.Spec, only []string) 
 			}
 		}
 	}
-	dockerfile, err := u.Writer.Write(next)
+	content, err := u.Writer.Write(next)
 	if err != nil {
 		return Plan{}, err
 	}
-	if next, err = toolchain.Read(dockerfile); err != nil {
+	if next, err = dockerfile.Read(content); err != nil {
 		return Plan{}, err
 	}
-	return Plan{Changes: changes, Spec: next, Dockerfile: dockerfile}, nil
+	return Plan{Changes: changes, Spec: next, Dockerfile: content}, nil
 }
 
 func outdatedHint(st Status) string {

@@ -1,4 +1,4 @@
-package toolchain
+package dockerfile
 
 import (
 	"strings"

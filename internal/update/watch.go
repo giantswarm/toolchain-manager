@@ -1,4 +1,4 @@
-package updates
+package update
 
 import (
 	"context"
@@ -17,7 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/giantswarm/toolchain-manager/internal/toolchain"
+	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
 )
 
 // Watched is a toolchain the background job checks: the newest offered
@@ -35,7 +35,7 @@ type Watched struct {
 	SlackChannel string `json:"slackChannel,omitempty"`
 	// Spec is the Dockerfile's spec; nil for a hand-written one, which the
 	// manager does not check.
-	Spec *toolchain.Spec `json:"spec,omitempty"`
+	Spec *dockerfile.Spec `json:"spec,omitempty"`
 }
 
 // Record is the state the job keeps of a watched toolchain.

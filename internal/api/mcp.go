@@ -13,7 +13,7 @@ import (
 
 	"github.com/giantswarm/toolchain-manager/internal/binaries"
 	"github.com/giantswarm/toolchain-manager/internal/packages"
-	"github.com/giantswarm/toolchain-manager/internal/source"
+	"github.com/giantswarm/toolchain-manager/internal/scaffold"
 )
 
 // Tool names.
@@ -192,8 +192,8 @@ func (t *tools) addBinary(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 }
 
 type sourceResult struct {
-	Repository string        `json:"repository"`
-	Files      []source.File `json:"files"`
+	Repository string          `json:"repository"`
+	Files      []scaffold.File `json:"files"`
 }
 
 func (t *tools) initSource(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

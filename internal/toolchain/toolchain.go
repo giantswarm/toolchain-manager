@@ -1,4 +1,4 @@
-// Package toolchains lists and describes the toolchains an installation
+// Package toolchain lists and describes the toolchains an installation
 // offers: those its offered sources have published. A source's release
 // workflow publishes a toolchain only once it keeps the toolchain contract,
 // and records each version as a GitHub Release <name>/vX.Y.Z of the source,
@@ -6,7 +6,7 @@
 // with the person's token of the toolchain-manager's GitHub App, so a
 // person sees the toolchains of the sources the App's installation grants
 // them.
-package toolchains
+package toolchain
 
 import (
 	"context"
@@ -19,16 +19,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
 	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/identity"
-	"github.com/giantswarm/toolchain-manager/internal/sources"
-	"github.com/giantswarm/toolchain-manager/internal/toolchain"
-	"github.com/giantswarm/toolchain-manager/internal/updates"
+	"github.com/giantswarm/toolchain-manager/internal/source"
+	"github.com/giantswarm/toolchain-manager/internal/update"
 )
 
 // Catalog reads the offered sources' published toolchains.
 type Catalog struct {
-	Sources *sources.Manager
+	Sources *source.Manager
 	// GitHub reads a source's releases and Dockerfiles with the person's
 	// token.
 	GitHub *github.Client
@@ -38,8 +38,8 @@ type Catalog struct {
 	// Updates keeps the outdated marks of the newest offered versions.
 	// Updater writes an update's Dockerfile.
 	// Either nil serves no updates.
-	Updates *updates.Watch
-	Updater *updates.Updater
+	Updates *update.Watch
+	Updater *update.Updater
 }
 
 // ImageChecker tells whether an image tag exists: registry.ErrUnknown when
@@ -68,7 +68,7 @@ type Toolchain struct {
 	Deprecated *Deprecated `json:"deprecated,omitempty"`
 	// Outdated marks Version, the newest offered one, when a pin of it has
 	// a newer version: the background job's notification.
-	Outdated *updates.Outdated `json:"outdated,omitempty"`
+	Outdated *update.Outdated `json:"outdated,omitempty"`
 
 	registry string
 	team     string
@@ -102,7 +102,7 @@ type Unreachable struct {
 }
 
 // Answer is what a tool answers when it cannot read without the person:
-// Status sources.StatusGrantRequired and the App muster asks them to grant.
+// Status source.StatusGrantRequired and the App muster asks them to grant.
 type Answer struct {
 	Status  string   `json:"status,omitempty"`
 	Apps    []string `json:"apps,omitempty"`
@@ -261,18 +261,18 @@ func (c *Catalog) Describe(ctx context.Context, name, ref, version string) (Desc
 	token, _ := identity.Grant(ctx)
 	tag := t.Name + "/" + t.Version
 	path := dockerfilePath(t.Name)
-	dockerfile, err := c.GitHub.File(ctx, token, t.Repository, path, tag)
+	content, err := c.GitHub.File(ctx, token, t.Repository, path, tag)
 	if errors.Is(err, github.ErrRefused) {
 		return DescribeResult{Answer: c.grantRequired()}, nil
 	}
 	if err != nil {
 		return DescribeResult{}, fmt.Errorf("read %s at %s in %s: %w", path, tag, t.Repository, err)
 	}
-	_, readErr := toolchain.Read(dockerfile)
+	_, readErr := dockerfile.Read(content)
 	c.markOutdated(ctx, &t)
 	d := &Description{
 		Toolchain:   t,
-		Declaration: Declare(dockerfile),
+		Declaration: Declare(content),
 		Written:     readErr == nil,
 		Dockerfile:  "https://github.com/" + t.Repository + "/blob/" + tag + "/" + path,
 	}
@@ -319,7 +319,7 @@ func (c *Catalog) find(ctx context.Context, name, ref string) (Toolchain, Answer
 
 // offered returns the offered sources, or the one ref names by name or
 // repository.
-func (c *Catalog) offered(ctx context.Context, ref string) ([]sources.Source, error) {
+func (c *Catalog) offered(ctx context.Context, ref string) ([]source.Source, error) {
 	offered, err := c.Sources.Offered(ctx)
 	if err != nil {
 		return nil, err
@@ -328,10 +328,10 @@ func (c *Catalog) offered(ctx context.Context, ref string) ([]sources.Source, er
 	if ref == "" {
 		return offered, nil
 	}
-	repo, _ := sources.NormalizeRepository(ref)
+	repo, _ := source.NormalizeRepository(ref)
 	for _, s := range offered {
 		if strings.EqualFold(s.Name, ref) || strings.EqualFold(s.Repository, repo) {
-			return []sources.Source{s}, nil
+			return []source.Source{s}, nil
 		}
 	}
 	return nil, fmt.Errorf("no offered source %s: list_sources shows the sources and whether their toolchains are offered", ref)
@@ -339,7 +339,7 @@ func (c *Catalog) offered(ctx context.Context, ref string) ([]sources.Source, er
 
 func (c *Catalog) grantRequired() Answer {
 	return Answer{
-		Status: sources.StatusGrantRequired,
+		Status: source.StatusGrantRequired,
 		Apps:   []string{c.Sources.GrantApp},
 		Message: fmt.Sprintf("grant the toolchain-manager's GitHub App once in muster (core_auth_login app=%s): the toolchains are read from their sources with your sign-in",
 			c.Sources.GrantApp),
@@ -351,7 +351,7 @@ var releaseTag = regexp.MustCompile(`^([a-z0-9][a-z0-9-]*)/(v(\d+)\.(\d+)\.(\d+)
 
 // published groups a source's releases into its toolchains: drafts and
 // pre-releases are not published.
-func published(s sources.Source, releases []github.Release) []Toolchain {
+func published(s source.Source, releases []github.Release) []Toolchain {
 	byName := map[string]*Toolchain{}
 	for _, r := range releases {
 		m := releaseTag.FindStringSubmatch(r.TagName)

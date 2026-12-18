@@ -1,4 +1,4 @@
-package toolchains
+package toolchain
 
 import (
 	"context"
@@ -17,7 +17,7 @@ import (
 	"github.com/giantswarm/toolchain-manager/api/v1alpha1"
 	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/identity"
-	"github.com/giantswarm/toolchain-manager/internal/sources"
+	"github.com/giantswarm/toolchain-manager/internal/source"
 )
 
 const ns = "agent-platform"
@@ -87,7 +87,7 @@ func gitHubFor(t *testing.T) *github.Client {
 	return &github.Client{API: srv.URL, HTTP: srv.Client()}
 }
 
-func newCatalog(t *testing.T, configured ...sources.Configured) *Catalog {
+func newCatalog(t *testing.T, configured ...source.Configured) *Catalog {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
@@ -101,7 +101,7 @@ func newCatalog(t *testing.T, configured ...sources.Configured) *Catalog {
 		}
 	}
 	gh := gitHubFor(t)
-	m := &sources.Manager{
+	m := &source.Manager{
 		Client: fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.ToolchainSource{}).WithObjects(
 			src("acme-tools", "acme/tools", v1alpha1.PhaseApproved),
 			src("acme-pending", "acme/pending", v1alpha1.PhasePending),
@@ -117,14 +117,14 @@ func newCatalog(t *testing.T, configured ...sources.Configured) *Catalog {
 	return &Catalog{Sources: m, GitHub: gh}
 }
 
-var platform = sources.Configured{Repository: "giantswarm/agent-toolchains", Registry: "gsoci.azurecr.io/giantswarm/agent-toolchains"}
+var platform = source.Configured{Repository: "giantswarm/agent-toolchains", Registry: "gsoci.azurecr.io/giantswarm/agent-toolchains"}
 
 func as(grant string) context.Context {
 	return identity.ContextWithGrant(identity.ContextWith(context.Background(), alice), grant)
 }
 
 func TestListShowsTheOfferedSourcesPublishedToolchains(t *testing.T) {
-	c := newCatalog(t, platform, sources.Configured{Repository: "acme/gone", Registry: "registry.acme.io/gone"})
+	c := newCatalog(t, platform, source.Configured{Repository: "acme/gone", Registry: "registry.acme.io/gone"})
 	res, err := c.List(as("grant"), ListOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -173,7 +173,7 @@ func TestListNeedsTheGrant(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if res.Status != sources.StatusGrantRequired || !reflect.DeepEqual(res.Apps, []string{"github"}) || len(res.Toolchains) != 0 {
+			if res.Status != source.StatusGrantRequired || !reflect.DeepEqual(res.Apps, []string{"github"}) || len(res.Toolchains) != 0 {
 				t.Errorf("res = %+v, want grant_required naming github", res)
 			}
 		})
@@ -228,7 +228,7 @@ func TestDescribeReadsTheVersionsLabels(t *testing.T) {
 	}
 
 	none, err := c.Describe(as(""), "helm", "", "")
-	if err != nil || none.Status != sources.StatusGrantRequired {
+	if err != nil || none.Status != source.StatusGrantRequired {
 		t.Errorf("without the grant = %+v, %v", none, err)
 	}
 }
@@ -346,7 +346,7 @@ func TestDeprecateNeedsPushOrAnOwner(t *testing.T) {
 	if _, err := c.Deprecate(as("grant"), in); err == nil || !strings.Contains(err.Error(), "only a person who can push to acme/tools") {
 		t.Errorf("deprecated without push: %v", err)
 	}
-	c.Sources.Owners = sources.Owners{Emails: []string{"alice@example.com"}}
+	c.Sources.Owners = source.Owners{Emails: []string{"alice@example.com"}}
 	if res, err := c.Deprecate(as("grant"), in); err != nil || !res.Changed {
 		t.Errorf("an owner = %+v, %v", res, err)
 	}
@@ -365,7 +365,7 @@ func TestDeprecateActsOnlyOnTheDeprecationItRecords(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	c.Sources.Owners = sources.Owners{Emails: []string{"alice@example.com"}}
+	c.Sources.Owners = source.Owners{Emails: []string{"alice@example.com"}}
 	for _, in := range []DeprecateInput{{Name: "helm", Restore: true}, {Name: "helm", Confirm: true}} {
 		if _, err := c.Deprecate(as("grant"), in); err == nil || !strings.Contains(err.Error(), "records helm all of other/repo") {
 			t.Errorf("%+v: %v", in, err)

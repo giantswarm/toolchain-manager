@@ -19,10 +19,10 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/giantswarm/toolchain-manager/internal/binaries"
+	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
 	"github.com/giantswarm/toolchain-manager/internal/packages"
 	"github.com/giantswarm/toolchain-manager/internal/packages/alpine"
-	"github.com/giantswarm/toolchain-manager/internal/source"
-	"github.com/giantswarm/toolchain-manager/internal/toolchain"
+	"github.com/giantswarm/toolchain-manager/internal/scaffold"
 )
 
 // The golden files under testdata/golden: each toolchains/<case>/Dockerfile
@@ -55,7 +55,7 @@ func newTestClient(t *testing.T, extra ...packages.Source) *client.Client {
 	}
 	svc := &Service{
 		Sources:       sources,
-		Writer:        toolchain.Writer{Sources: sources},
+		Writer:        dockerfile.Writer{Sources: sources},
 		Binaries:      binaries.Resolver{API: gh.URL, Client: gh.Client()},
 		DefaultSource: alpine.Name,
 	}
@@ -322,7 +322,7 @@ func TestASecondPackageSourcePlugsIn(t *testing.T) {
 func TestInitSourceWritesTheGoldenTemplate(t *testing.T) {
 	c := newTestClient(t)
 	var res struct {
-		Files []source.File `json:"files"`
+		Files []scaffold.File `json:"files"`
 	}
 	if e := call(t, c, ToolInitSource, map[string]any{
 		"repository": "example/toolchains", "registry": "registry.example.com/example/toolchains", "renovate": true,

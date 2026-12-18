@@ -27,16 +27,16 @@ import (
 	"github.com/giantswarm/toolchain-manager/api/v1alpha1"
 	"github.com/giantswarm/toolchain-manager/internal/api"
 	"github.com/giantswarm/toolchain-manager/internal/binaries"
+	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
 	"github.com/giantswarm/toolchain-manager/internal/gateway"
 	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/packages"
 	"github.com/giantswarm/toolchain-manager/internal/packages/alpine"
 	"github.com/giantswarm/toolchain-manager/internal/registry"
 	"github.com/giantswarm/toolchain-manager/internal/server"
-	"github.com/giantswarm/toolchain-manager/internal/sources"
+	"github.com/giantswarm/toolchain-manager/internal/source"
 	"github.com/giantswarm/toolchain-manager/internal/toolchain"
-	"github.com/giantswarm/toolchain-manager/internal/toolchains"
-	"github.com/giantswarm/toolchain-manager/internal/updates"
+	"github.com/giantswarm/toolchain-manager/internal/update"
 )
 
 type serveOptions struct {
@@ -77,7 +77,7 @@ func newServeCommand() *cobra.Command {
 	c.Flags().StringVar(&o.mcpPath, "mcp-path", "/mcp", "path of the MCP endpoint")
 	c.Flags().StringVar(&o.alpineMirror, "alpine-mirror", "https://dl-cdn.alpinelinux.org/alpine", "Alpine mirror the package indexes are read from")
 	c.Flags().StringVar(&o.githubAPI, "github-api", "https://api.github.com", "GitHub API used for repository and release metadata")
-	c.Flags().StringVar(&o.mountRoot, "mount-root", toolchain.DefaultMountRoot, "directory a Session mounts its toolchains under, each at <mount-root>/<name>")
+	c.Flags().StringVar(&o.mountRoot, "mount-root", dockerfile.DefaultMountRoot, "directory a Session mounts its toolchains under, each at <mount-root>/<name>")
 	c.Flags().StringVar(&o.dexIssuer, "dex-issuer-url", os.Getenv("DEX_ISSUER_URL"), "Deprecated: list Dex in OAUTH_TRUSTED_ISSUERS. Dex issuer whose ID tokens muster forwards as every call's bearer (DEX_ISSUER_URL)")
 	c.Flags().StringVar(&o.dexJWKSURL, "dex-jwks-url", "", "Deprecated: the jwksURI of the OAUTH_TRUSTED_ISSUERS entry. Where Dex's signing keys are fetched; default: <issuer>/keys")
 	c.Flags().StringVar(&o.dexCAFile, "dex-ca-file", "", "Deprecated: the caFile of the OAUTH_TRUSTED_ISSUERS entry. PEM CA bundle of a Dex with a private certificate")
@@ -124,7 +124,7 @@ func serve(ctx context.Context, o serveOptions) error {
 	}
 	svc := &api.Service{
 		Sources:       pkgSources,
-		Writer:        toolchain.Writer{Sources: pkgSources, MountRoot: o.mountRoot},
+		Writer:        dockerfile.Writer{Sources: pkgSources, MountRoot: o.mountRoot},
 		Binaries:      binaries.Resolver{API: o.githubAPI, Client: downloads},
 		DefaultSource: alpine.Name,
 	}
@@ -147,7 +147,7 @@ func serve(ctx context.Context, o serveOptions) error {
 		if svc.ToolchainSources, err = o.sources(gh, kube); err != nil {
 			return err
 		}
-		svc.Toolchains = &toolchains.Catalog{Sources: svc.ToolchainSources, GitHub: gh, Registry: &registry.Client{}}
+		svc.Toolchains = &toolchain.Catalog{Sources: svc.ToolchainSources, GitHub: gh, Registry: &registry.Client{}}
 		if o.updatesInterval > 0 {
 			o.updates(ctx, svc, gh, kube)
 		}
@@ -201,12 +201,12 @@ func serve(ctx context.Context, o serveOptions) error {
 
 // sources builds the source keeper: the configured sources, the owners and
 // the API client of the added ones.
-func (o serveOptions) sources(gh *github.Client, kube client.Client) (*sources.Manager, error) {
+func (o serveOptions) sources(gh *github.Client, kube client.Client) (*source.Manager, error) {
 	if o.namespace == "" {
 		return nil, errors.New("--namespace (POD_NAMESPACE) names where the added sources are kept")
 	}
-	m := &sources.Manager{
-		Namespace: o.namespace, Owners: sources.Owners{Groups: o.ownerGroups, Emails: o.ownerEmails},
+	m := &source.Manager{
+		Namespace: o.namespace, Owners: source.Owners{Groups: o.ownerGroups, Emails: o.ownerEmails},
 		GitHub: gh, GrantApp: o.grantApp, InstallURL: o.appInstallURL,
 	}
 	if o.sourcesFile != "" {
@@ -215,7 +215,7 @@ func (o serveOptions) sources(gh *github.Client, kube client.Client) (*sources.M
 			return nil, fmt.Errorf("read the configured sources: %w", err)
 		}
 		var file struct {
-			Sources []sources.Configured `json:"sources"`
+			Sources []source.Configured `json:"sources"`
 		}
 		if err := yaml.UnmarshalStrict(raw, &file); err != nil {
 			return nil, fmt.Errorf("read the configured sources %s: %w", o.sourcesFile, err)
@@ -258,8 +258,8 @@ func (o serveOptions) kube() (client.Client, error) {
 // outdated toolchains, posting into the sources' team channels through
 // klaus-gateway when it is named.
 func (o serveOptions) updates(ctx context.Context, svc *api.Service, gh *github.Client, kube client.Client) {
-	updater := &updates.Updater{Packages: svc.Sources, Writer: svc.Writer, Binaries: svc.Binaries, GitHub: gh, Token: os.Getenv("GITHUB_TOKEN")}
-	watch := &updates.Watch{Updater: updater, Client: kube, Namespace: o.namespace, Name: o.updatesConfigMap}
+	updater := &update.Updater{Packages: svc.Sources, Writer: svc.Writer, Binaries: svc.Binaries, GitHub: gh, Token: os.Getenv("GITHUB_TOKEN")}
+	watch := &update.Watch{Updater: updater, Client: kube, Namespace: o.namespace, Name: o.updatesConfigMap}
 	svc.Toolchains.Updater, svc.Toolchains.Updates = updater, watch
 	if o.gatewayURL != "" {
 		watch.Notifier = &gateway.Client{URL: o.gatewayURL, TokenFile: o.gatewayTokenFile, HTTP: &http.Client{

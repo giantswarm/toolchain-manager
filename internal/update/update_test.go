@@ -1,4 +1,4 @@
-package updates
+package update
 
 import (
 	"context"
@@ -15,10 +15,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/giantswarm/toolchain-manager/internal/binaries"
+	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
 	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/packages"
 	"github.com/giantswarm/toolchain-manager/internal/packages/alpine"
-	"github.com/giantswarm/toolchain-manager/internal/toolchain"
 )
 
 // releases answers golangci-lint's latest release (latest) and every
@@ -63,15 +63,15 @@ func newUpdater(t *testing.T, latest string) *Updater {
 		t.Fatal(err)
 	}
 	gh, resolver := releases(t, latest)
-	return &Updater{Packages: reg, Writer: toolchain.Writer{Sources: reg}, Binaries: resolver, GitHub: gh}
+	return &Updater{Packages: reg, Writer: dockerfile.Writer{Sources: reg}, Binaries: resolver, GitHub: gh}
 }
 
 // lint is a written toolchain pinning helm and jq of v3.24 and golangci-lint
 // at a release.
-func lint(t *testing.T, u *Updater, helm, golangci string) toolchain.Spec {
+func lint(t *testing.T, u *Updater, helm, golangci string) dockerfile.Spec {
 	t.Helper()
 	v := strings.TrimPrefix(golangci, "v")
-	spec := toolchain.Spec{
+	spec := dockerfile.Spec{
 		Name: "lint", Source: "alpine", Branch: "v3.24", Harnesses: []string{"kagent", "claude"},
 		Packages: []packages.Pin{{Name: "helm", Version: helm}, {Name: "jq", Version: "1.8.2-r0"}},
 		Binaries: []binaries.Binary{{Name: "golangci-lint", Version: golangci, From: "golangci/golangci-lint", Assets: []binaries.Asset{
@@ -80,11 +80,11 @@ func lint(t *testing.T, u *Updater, helm, golangci string) toolchain.Spec {
 		}}},
 		Tools: []packages.Tool{{Name: "helm", Version: "helm version"}, {Name: "jq", Version: "jq --version"}, {Name: "golangci-lint", Path: "usr/local/bin/golangci-lint", Version: "golangci-lint --version"}},
 	}
-	dockerfile, err := u.Writer.Write(spec)
+	content, err := u.Writer.Write(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec, err = toolchain.Read(dockerfile); err != nil {
+	if spec, err = dockerfile.Read(content); err != nil {
 		t.Fatal(err)
 	}
 	return spec
