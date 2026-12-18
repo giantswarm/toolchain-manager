@@ -12,17 +12,19 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/giantswarm/mcp-oauth/handler"
+	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/giantswarm/toolchain-manager/api/v1alpha1"
 	"github.com/giantswarm/toolchain-manager/internal/github"
-	"github.com/giantswarm/toolchain-manager/internal/identity"
+	"github.com/giantswarm/toolchain-manager/internal/githubgrant"
 )
 
 const ns = "agent-platform"
 
 var (
-	owner = &identity.Identity{Subject: "o", Email: "owner@example.com", EmailVerified: true, Groups: []string{"platform-admins"}}
-	alice = &identity.Identity{Subject: "a", Email: "alice@example.com", EmailVerified: true, Groups: []string{"developers"}}
-	bob   = &identity.Identity{Subject: "b", Email: "bob@example.com", EmailVerified: true}
+	owner = &providers.UserInfo{ID: "o", Email: "owner@example.com", EmailVerified: true, Groups: []string{"platform-admins"}}
+	alice = &providers.UserInfo{ID: "a", Email: "alice@example.com", EmailVerified: true, Groups: []string{"developers"}}
+	bob   = &providers.UserInfo{ID: "b", Email: "bob@example.com", EmailVerified: true}
 )
 
 // fakeGitHub answers GET /repos/<owner>/<name> for the token "grant": acme/tools
@@ -55,14 +57,14 @@ func newManager(t *testing.T, objs ...client.Object) *Manager {
 		t.Fatal(err)
 	}
 	m := &Manager{
-		Client:     fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.ToolchainSource{}).WithObjects(objs...).Build(),
-		Namespace:  ns,
-		Configured: []Configured{{Repository: "giantswarm/agent-toolchains", Registry: "gsoci.azurecr.io/giantswarm/agent-toolchains"}},
-		Owners:     Owners{Groups: []string{"platform-admins"}},
-		GitHub:     fakeGitHub(t),
-		GrantApp:   "github",
-		InstallURL: "https://github.com/apps/toolchain-manager/installations/new",
-		Now:        func() time.Time { return time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC) },
+		Client:      fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.ToolchainSource{}).WithObjects(objs...).Build(),
+		Namespace:   ns,
+		Configured:  []Configured{{Repository: "giantswarm/agent-toolchains", Registry: "gsoci.azurecr.io/giantswarm/agent-toolchains"}},
+		Owners:      Owners{Groups: []string{"platform-admins"}},
+		GitHub:      fakeGitHub(t),
+		Credentials: githubgrant.New(nil, nil),
+		InstallURL:  "https://github.com/apps/toolchain-manager/installations/new",
+		Now:         func() time.Time { return time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC) },
 	}
 	if err := m.Validate(); err != nil {
 		t.Fatal(err)
@@ -70,8 +72,8 @@ func newManager(t *testing.T, objs ...client.Object) *Manager {
 	return m
 }
 
-func as(id *identity.Identity, grant string) context.Context {
-	return identity.ContextWithGrant(identity.ContextWith(context.Background(), id), grant)
+func as(user *providers.UserInfo, grant string) context.Context {
+	return githubgrant.ContextWithMusterToken(handler.ContextWithUserInfo(context.Background(), user), grant)
 }
 
 var add = AddInput{Repository: "https://github.com/acme/tools.git", Registry: "registry.acme.io/toolchains", SlackChannel: "team-tools"}
@@ -129,8 +131,8 @@ func TestAddNeedsTheGrant(t *testing.T) {
 	for name, tc := range map[string]struct {
 		grant, repo, status, err string
 	}{
-		"no grant in muster": {grant: "", repo: "acme/tools", status: StatusGrantRequired},
-		"grant refused":      {grant: "revoked", repo: "acme/tools", status: StatusGrantRequired},
+		"no grant":           {grant: "", repo: "acme/tools", err: githubgrant.ErrNotGranted.Error()},
+		"grant refused":      {grant: "revoked", repo: "acme/tools", err: githubgrant.ErrNotGranted.Error()},
 		"App not installed":  {grant: "grant", repo: "acme/other", status: StatusInstallRequired},
 		"no push":            {grant: "grant", repo: "acme/readonly", err: "cannot push"},
 		"configured already": {grant: "grant", repo: "GiantSwarm/agent-toolchains", err: "a source already"},
@@ -152,9 +154,6 @@ func TestAddNeedsTheGrant(t *testing.T) {
 			}
 			if res.Status != tc.status || res.Source != nil {
 				t.Errorf("result = %+v, want status %s", res, tc.status)
-			}
-			if tc.status == StatusGrantRequired && (len(res.Apps) != 1 || res.Apps[0] != "github") {
-				t.Errorf("apps = %v, want [github]", res.Apps)
 			}
 			if tc.status == StatusInstallRequired && res.InstallURL != m.InstallURL {
 				t.Errorf("installURL = %q", res.InstallURL)
@@ -180,7 +179,7 @@ func TestAddValidatesItsInput(t *testing.T) {
 			t.Errorf("%s: added", name)
 		}
 	}
-	if _, err := m.Add(context.Background(), add); err == nil || !strings.Contains(err.Error(), "no caller") {
+	if _, err := m.Add(context.Background(), add); err == nil || !strings.Contains(err.Error(), "no verified caller") {
 		t.Errorf("no caller: %v", err)
 	}
 }
@@ -194,7 +193,7 @@ func TestRemove(t *testing.T) {
 		t.Errorf("bob removed alice's source: %v", err)
 	}
 	// The same email without the IdP's word for it is not alice.
-	mallory := &identity.Identity{Subject: "m", Email: "alice@example.com"}
+	mallory := &providers.UserInfo{ID: "m", Email: "alice@example.com"}
 	if _, err := m.Remove(as(mallory, ""), "acme/tools"); err == nil {
 		t.Errorf("an unverified email removed alice's source")
 	}
@@ -227,17 +226,17 @@ func TestRemove(t *testing.T) {
 func TestOwners(t *testing.T) {
 	o := Owners{Groups: []string{"admins"}, Emails: []string{"Boss@example.com"}}
 	for _, tc := range []struct {
-		id   *identity.Identity
+		user *providers.UserInfo
 		want bool
 	}{
-		{&identity.Identity{Email: "boss@example.com", EmailVerified: true}, true},
-		{&identity.Identity{Email: "boss@example.com"}, false},
-		{&identity.Identity{Email: "x@example.com", Groups: []string{"admins"}}, true},
-		{&identity.Identity{Email: "x@example.com", Groups: []string{"devs"}}, false},
+		{&providers.UserInfo{Email: "boss@example.com", EmailVerified: true}, true},
+		{&providers.UserInfo{Email: "boss@example.com"}, false},
+		{&providers.UserInfo{Email: "x@example.com", Groups: []string{"admins"}}, true},
+		{&providers.UserInfo{Email: "x@example.com", Groups: []string{"devs"}}, false},
 		{nil, false},
 	} {
-		if got := o.Owns(tc.id); got != tc.want {
-			t.Errorf("Owns(%+v) = %v", tc.id, got)
+		if got := o.Owns(tc.user); got != tc.want {
+			t.Errorf("Owns(%+v) = %v", tc.user, got)
 		}
 	}
 }
@@ -248,7 +247,7 @@ func TestValidateRefusesABadConfiguration(t *testing.T) {
 		"no registry": {{Repository: "a/b"}},
 		"no repo":     {{Repository: "a", Registry: "r.io/x"}},
 	} {
-		if err := (&Manager{Configured: c, GrantApp: "github"}).Validate(); err == nil {
+		if err := (&Manager{Configured: c, Credentials: githubgrant.New(nil, nil)}).Validate(); err == nil {
 			t.Errorf("%s: valid", name)
 		}
 	}

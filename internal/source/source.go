@@ -21,9 +21,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/giantswarm/mcp-oauth/handler"
+	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/giantswarm/toolchain-manager/api/v1alpha1"
 	"github.com/giantswarm/toolchain-manager/internal/github"
-	"github.com/giantswarm/toolchain-manager/internal/identity"
 )
 
 // Origin says where a source comes from.
@@ -37,15 +38,10 @@ const (
 	OriginAdded Origin = "added"
 )
 
-// Status values of a tool result that cannot go on without the person.
-const (
-	// StatusGrantRequired: the person has not granted the toolchain-manager's
-	// GitHub App in muster; muster answers it with the App's sign-in link.
-	StatusGrantRequired = "grant_required"
-	// StatusInstallRequired: the App is not installed on the repository, or
-	// the person cannot read it; installing it there is the grant.
-	StatusInstallRequired = "install_required"
-)
+// StatusInstallRequired is add_source's status when the App is not
+// installed on the repository, or the person cannot read it; installing it
+// there is the grant.
+const StatusInstallRequired = "install_required"
 
 // Configured is a source the installation's configuration names.
 type Configured struct {
@@ -62,15 +58,15 @@ type Owners struct {
 	Emails []string
 }
 
-// Owns reports whether id is one of the installation's owners.
-func (o Owners) Owns(id *identity.Identity) bool {
-	if id == nil {
+// Owns reports whether user is one of the installation's owners.
+func (o Owners) Owns(user *providers.UserInfo) bool {
+	if user == nil {
 		return false
 	}
-	if id.EmailVerified && slices.ContainsFunc(o.Emails, func(e string) bool { return strings.EqualFold(e, id.Email) }) {
+	if user.EmailVerified && slices.ContainsFunc(o.Emails, func(e string) bool { return strings.EqualFold(e, user.Email) }) {
 		return true
 	}
-	return slices.ContainsFunc(id.Groups, func(g string) bool { return slices.Contains(o.Groups, g) })
+	return slices.ContainsFunc(user.Groups, func(g string) bool { return slices.Contains(o.Groups, g) })
 }
 
 // Source is a toolchain source as the tools show it.
@@ -105,11 +101,10 @@ type Manager struct {
 	// Configured are the sources the installation's configuration names.
 	Configured []Configured
 	Owners     Owners
-	// GitHub checks the App's grant with the person's token.
+	// GitHub checks the App's installation with the person's token.
 	GitHub *github.Client
-	// GrantApp is the provider App muster keeps the person's grant of and
-	// attaches to every call (the MCPServer's auth.providerApps entry).
-	GrantApp string
+	// Credentials give the tools the person's token of the App.
+	Credentials Credentials
 	// InstallURL is where a repository's owner installs the App.
 	InstallURL string
 	// Now is the clock; nil is time.Now.
@@ -132,10 +127,21 @@ func (m *Manager) Validate() error {
 		}
 		seen[strings.ToLower(repo)] = true
 	}
-	if m.GrantApp == "" {
-		return errors.New("the GitHub App muster keeps the people's grants of is not named")
+	if m.Credentials == nil {
+		return errors.New("the people's GitHub credentials are not configured")
 	}
 	return nil
+}
+
+// Credentials give a tool the person's token of the toolchain-manager's
+// GitHub App (package githubgrant).
+type Credentials interface {
+	// Token returns the caller's token, or an error the tool returns as is,
+	// such as *thirdparty.AuthorizationRequiredError with the connect URL.
+	Token(ctx context.Context) (string, error)
+	// Rejected answers GitHub refusing token: an error the tool returns as
+	// is, which asks the person to authorize the App again.
+	Rejected(ctx context.Context, token string) error
 }
 
 // List returns every source, the configured ones first, each group sorted by
@@ -200,15 +206,11 @@ type AddInput struct {
 }
 
 // AddResult is add_source's answer: the source, or what the person does
-// first (Status, Apps, InstallURL, Message).
+// first (Status, InstallURL, Message).
 type AddResult struct {
 	Source *Source `json:"source,omitempty"`
-	// Status is StatusGrantRequired or StatusInstallRequired when the source
-	// was not added.
+	// Status is StatusInstallRequired when the source was not added.
 	Status string `json:"status,omitempty"`
-	// Apps names the App muster asks the person to grant, with
-	// StatusGrantRequired.
-	Apps []string `json:"apps,omitempty"`
 	// InstallURL is where the App is installed, with StatusInstallRequired.
 	InstallURL string `json:"installURL,omitempty"`
 	Message    string `json:"message"`
@@ -218,7 +220,7 @@ type AddResult struct {
 // repository and the caller must be able to push to it. An owner's source is
 // approved by adding it; any other waits for an owner's approve_source.
 func (m *Manager) Add(ctx context.Context, in AddInput) (AddResult, error) {
-	id, err := caller(ctx)
+	user, err := caller(ctx)
 	if err != nil {
 		return AddResult{}, err
 	}
@@ -245,14 +247,14 @@ func (m *Manager) Add(ctx context.Context, in AddInput) (AddResult, error) {
 		return AddResult{}, fmt.Errorf("%s is a source already (%s, %s)", repo, existing[i].Origin, existing[i].Phase)
 	}
 
-	token, ok := identity.Grant(ctx)
-	if !ok {
-		return m.grantRequired(), nil
+	token, err := m.Credentials.Token(ctx)
+	if err != nil {
+		return AddResult{}, err
 	}
 	r, err := m.GitHub.Repository(ctx, token, repo)
 	switch {
 	case errors.Is(err, github.ErrRefused):
-		return m.grantRequired(), nil
+		return AddResult{}, m.Credentials.Rejected(ctx, token)
 	case errors.Is(err, github.ErrNotFound):
 		return AddResult{
 			Status:     StatusInstallRequired,
@@ -272,7 +274,7 @@ func (m *Manager) Add(ctx context.Context, in AddInput) (AddResult, error) {
 		ObjectMeta: metav1.ObjectMeta{Name: Name(r.FullName), Namespace: m.Namespace},
 		Spec: v1alpha1.ToolchainSourceSpec{
 			Repository: r.FullName, URL: r.HTMLURL, Registry: in.Registry, SlackChannel: channel, Team: team,
-			AddedBy: id.String(), AddedBySubject: id.Subject,
+			AddedBy: CallerName(user), AddedBySubject: user.ID,
 		},
 	}
 	if err := m.Client.Create(ctx, src); err != nil {
@@ -283,8 +285,8 @@ func (m *Manager) Add(ctx context.Context, in AddInput) (AddResult, error) {
 	}
 	src.Status = v1alpha1.ToolchainSourceStatus{Phase: v1alpha1.PhasePending}
 	msg := fmt.Sprintf("added %s; it waits for the installation owner's approval (approve_source) before its toolchains are offered", r.FullName)
-	if m.Owners.Owns(id) {
-		src.Status = v1alpha1.ToolchainSourceStatus{Phase: v1alpha1.PhaseApproved, ApprovedBy: id.String(), ApprovedAt: &now}
+	if m.Owners.Owns(user) {
+		src.Status = v1alpha1.ToolchainSourceStatus{Phase: v1alpha1.PhaseApproved, ApprovedBy: CallerName(user), ApprovedAt: &now}
 		msg = fmt.Sprintf("added %s, approved by you as the installation's owner: its contract-checked toolchains are offered", r.FullName)
 	}
 	if err := m.Client.Status().Update(ctx, src); err != nil {
@@ -296,12 +298,12 @@ func (m *Manager) Add(ctx context.Context, in AddInput) (AddResult, error) {
 
 // Approve approves an added source; only an installation owner may.
 func (m *Manager) Approve(ctx context.Context, ref string) (Source, error) {
-	id, err := caller(ctx)
+	user, err := caller(ctx)
 	if err != nil {
 		return Source{}, err
 	}
-	if !m.Owners.Owns(id) {
-		return Source{}, fmt.Errorf("%s is not an owner of this installation: an owner approves a source", id)
+	if !m.Owners.Owns(user) {
+		return Source{}, fmt.Errorf("%s is not an owner of this installation: an owner approves a source", CallerName(user))
 	}
 	src, err := m.added(ctx, ref)
 	if err != nil {
@@ -311,7 +313,7 @@ func (m *Manager) Approve(ctx context.Context, ref string) (Source, error) {
 		return view(src), nil
 	}
 	now := metav1.NewTime(m.now())
-	src.Status = v1alpha1.ToolchainSourceStatus{Phase: v1alpha1.PhaseApproved, ApprovedBy: id.String(), ApprovedAt: &now}
+	src.Status = v1alpha1.ToolchainSourceStatus{Phase: v1alpha1.PhaseApproved, ApprovedBy: CallerName(user), ApprovedAt: &now}
 	if err := m.Client.Status().Update(ctx, src); err != nil {
 		return Source{}, fmt.Errorf("approve %s: %w", src.Spec.Repository, err)
 	}
@@ -320,7 +322,7 @@ func (m *Manager) Approve(ctx context.Context, ref string) (Source, error) {
 
 // Remove removes an added source; the person who added it or an owner may.
 func (m *Manager) Remove(ctx context.Context, ref string) (Source, error) {
-	id, err := caller(ctx)
+	user, err := caller(ctx)
 	if err != nil {
 		return Source{}, err
 	}
@@ -328,7 +330,7 @@ func (m *Manager) Remove(ctx context.Context, ref string) (Source, error) {
 	if err != nil {
 		return Source{}, err
 	}
-	if (src.Spec.AddedBySubject == "" || src.Spec.AddedBySubject != id.Subject) && !m.Owners.Owns(id) {
+	if (src.Spec.AddedBySubject == "" || src.Spec.AddedBySubject != user.ID) && !m.Owners.Owns(user) {
 		return Source{}, fmt.Errorf("%s was added by %s: they or an installation owner remove it", src.Spec.Repository, src.Spec.AddedBy)
 	}
 	if err := m.Client.Delete(ctx, src, client.Preconditions{UID: &src.UID}); err != nil && !apierrors.IsNotFound(err) {
@@ -364,15 +366,6 @@ func (m *Manager) added(ctx context.Context, ref string) (*v1alpha1.ToolchainSou
 	return nil, fmt.Errorf("no source %s: list_sources shows them", ref)
 }
 
-func (m *Manager) grantRequired() AddResult {
-	return AddResult{
-		Status: StatusGrantRequired,
-		Apps:   []string{m.GrantApp},
-		Message: fmt.Sprintf("grant the toolchain-manager's GitHub App once in muster (core_auth_login app=%s): the manager checks with your sign-in that the App's installation grants the repository",
-			m.GrantApp),
-	}
-}
-
 func (m *Manager) installHint() string {
 	if m.InstallURL == "" {
 		return "ask the installation's owner for the App"
@@ -387,12 +380,25 @@ func (m *Manager) now() time.Time {
 	return time.Now()
 }
 
-func caller(ctx context.Context) (*identity.Identity, error) {
-	id, ok := identity.FromContext(ctx)
-	if !ok || id.Subject == "" {
-		return nil, errors.New("no caller: the source tools act for the person muster forwards")
+func caller(ctx context.Context) (*providers.UserInfo, error) {
+	user, ok := handler.UserInfoFromContext(ctx)
+	if !ok || user == nil || user.ID == "" {
+		return nil, errors.New("no verified caller: the source tools act for a signed-in person")
 	}
-	return id, nil
+	return user, nil
+}
+
+// CallerName is the caller as recorded on a source or deprecation: the
+// verified email, else the subject. An email the issuer does not vouch for
+// names nobody.
+func CallerName(user *providers.UserInfo) string {
+	if user == nil {
+		return ""
+	}
+	if user.Email != "" && user.EmailVerified {
+		return user.Email
+	}
+	return user.ID
 }
 
 func view(s *v1alpha1.ToolchainSource) Source {

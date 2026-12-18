@@ -11,9 +11,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-oauth/outbound"
 	"github.com/giantswarm/mcp-toolkit/health"
 	"github.com/giantswarm/mcp-toolkit/httpx"
+	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -57,6 +59,8 @@ type serveOptions struct {
 	grantApp         string
 	grantPinned      bool
 	appInstallURL    string
+	appClientID      string
+	appSecretFile    string
 
 	updatesInterval  time.Duration
 	updatesConfigMap string
@@ -86,8 +90,10 @@ func newServeCommand() *cobra.Command {
 	c.Flags().StringVar(&o.sourcesFile, "sources-file", "", "YAML file of the sources the installation's configuration names: {sources: [{repository, registry, slackChannel}]}")
 	c.Flags().StringSliceVar(&o.ownerGroups, "owner-groups", nil, "Dex groups of the installation's owners, who approve a new source")
 	c.Flags().StringSliceVar(&o.ownerEmails, "owner-emails", nil, "verified emails of the installation's owners, who approve a new source")
-	c.Flags().StringVar(&o.grantApp, "grant-app", "github", "provider App muster keeps the person's grant of the toolchain-manager's GitHub App as, attached in "+server.GrantHeaderPrefix+"<app> (the MCPServer's auth.providerApps)")
-	c.Flags().BoolVar(&o.grantPinned, "grant-pinned", false, "the MCPServer is pinned to the toolchain-manager's GitHub App (auth.authorizationServer, grantScope subject, forwardIdentity): the bearer is the person's App token and the Dex ID token arrives in "+server.IDTokenHeader)
+	c.Flags().StringVar(&o.grantApp, "grant-app", "github", "Deprecated: the manager holds the people's grants (--github-app-client-id). Provider App muster keeps the person's grant of the toolchain-manager's GitHub App as, attached in "+server.GrantHeaderPrefix+"<app> and taken while the manager holds no grant of the person's own")
+	c.Flags().BoolVar(&o.grantPinned, "grant-pinned", false, "Deprecated: the manager holds the people's grants (--github-app-client-id). The MCPServer is pinned to the toolchain-manager's GitHub App: the bearer is the person's App token and the ID token arrives in "+server.IDTokenHeader)
+	c.Flags().StringVar(&o.appClientID, "github-app-client-id", os.Getenv("TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_ID"), "OAuth client ID of the toolchain-manager's GitHub App, whose grants the manager holds for each person and asks for at <OAUTH_ISSUER>/connect/github (TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_ID); empty takes muster's grant (deprecated)")
+	c.Flags().StringVar(&o.appSecretFile, "github-app-client-secret-file", os.Getenv("TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_SECRET_FILE"), "file holding the GitHub App's OAuth client secret (TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_SECRET_FILE)")
 	c.Flags().StringVar(&o.appInstallURL, "github-app-install-url", "", "where a repository's owner installs the toolchain-manager's GitHub App, https://github.com/apps/<slug>/installations/new")
 	c.Flags().DurationVar(&o.updatesInterval, "updates-interval", 6*time.Hour, "how often the background job checks the pins of the toolchains the manager wrote; 0 serves no updates")
 	c.Flags().StringVar(&o.updatesConfigMap, "updates-configmap", "toolchain-manager-updates", "ConfigMap in --namespace the background job keeps the toolchains' pin state in")
@@ -133,48 +139,58 @@ func serve(ctx context.Context, o serveOptions) error {
 	if err != nil {
 		return err
 	}
-	var guard *server.Guard
+	mux := http.NewServeMux()
+	mcpOptions := []mcpserver.ServerOption{toolMetrics()}
+	var oauth *server.OAuth
 	if authenticated {
+		if oauth, err = server.NewOAuth(server.Config{
+			Settings: settings, MCPPath: o.mcpPath, MusterGrantApp: o.grantApp, MusterPinned: o.grantPinned,
+		}, slog.Default()); err != nil {
+			return err
+		}
+		oauth.RegisterRoutes(mux)
 		githubHTTP, err := outbound.NewClient(outbound.Options{}, 20*time.Second)
 		if err != nil {
 			return err
+		}
+		grants, err := oauth.GitHubGrants(mux, server.GitHubApp{ClientID: o.appClientID, ClientSecretFile: o.appSecretFile, HTTPClient: githubHTTP})
+		if err != nil {
+			return err
+		}
+		if o.appClientID != "" {
+			elicitor, err := urlElicitor()
+			if err != nil {
+				return err
+			}
+			mcpOptions = append(mcpOptions, mcpserver.WithToolHandlerMiddleware(api.ConnectGitHub(elicitor)))
 		}
 		gh := &github.Client{API: o.githubAPI, HTTP: githubHTTP}
 		kube, err := o.kube()
 		if err != nil {
 			return err
 		}
-		if svc.ToolchainSources, err = o.sources(gh, kube); err != nil {
+		if svc.ToolchainSources, err = o.sources(gh, grants, kube); err != nil {
 			return err
 		}
 		svc.Toolchains = &toolchain.Catalog{Sources: svc.ToolchainSources, GitHub: gh, Registry: &registry.Client{}}
 		if o.updatesInterval > 0 {
 			o.updates(ctx, svc, gh, kube)
 		}
-		if guard, err = server.NewGuard(server.AuthConfig{
-			Settings: settings, MCPPath: o.mcpPath, GrantApp: o.grantApp, Pinned: o.grantPinned, GitHub: gh,
-		}, slog.Default()); err != nil {
-			return err
-		}
 	}
 	origins := httpx.OriginPolicyFromEnv()
-	var mcpHandler http.Handler = mcpserver.NewStreamableHTTPServer(api.NewMCPServer(svc, version, toolMetrics()),
+	var mcpHandler http.Handler = mcpserver.NewStreamableHTTPServer(api.NewMCPServer(svc, version, mcpOptions...),
 		mcpserver.WithEndpointPath(o.mcpPath),
 		mcpserver.WithStateLess(true),
 		mcpserver.WithAllowedHosts(origins.AllowedHosts...),
 	)
-	if guard != nil {
-		mcpHandler = guard.Protect(mcpHandler)
+	if oauth != nil {
+		mcpHandler = oauth.Protect(mcpHandler)
 	}
 	mcpHandler, err = httpx.ProtectOriginWith(mcpHandler, origins)
 	if err != nil {
 		return fmt.Errorf("%s / %s: %w", httpx.EnvAllowedHosts, httpx.EnvAllowedOrigins, err)
 	}
 
-	mux := http.NewServeMux()
-	if guard != nil {
-		guard.RegisterRoutes(mux)
-	}
 	mux.Handle(o.mcpPath, http.MaxBytesHandler(mcpHandler, 1<<20))
 	probes := health.New()
 	probes.Mount(mux)
@@ -196,18 +212,18 @@ func serve(ctx context.Context, o serveOptions) error {
 	if err := srv.Shutdown(shutdown); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
-	return guard.Shutdown(shutdown)
+	return oauth.Shutdown(shutdown)
 }
 
 // sources builds the source keeper: the configured sources, the owners and
 // the API client of the added ones.
-func (o serveOptions) sources(gh *github.Client, kube client.Client) (*source.Manager, error) {
+func (o serveOptions) sources(gh *github.Client, credentials source.Credentials, kube client.Client) (*source.Manager, error) {
 	if o.namespace == "" {
 		return nil, errors.New("--namespace (POD_NAMESPACE) names where the added sources are kept")
 	}
 	m := &source.Manager{
 		Namespace: o.namespace, Owners: source.Owners{Groups: o.ownerGroups, Emails: o.ownerEmails},
-		GitHub: gh, GrantApp: o.grantApp, InstallURL: o.appInstallURL,
+		GitHub: gh, Credentials: credentials, InstallURL: o.appInstallURL,
 	}
 	if o.sourcesFile != "" {
 		raw, err := os.ReadFile(o.sourcesFile)
@@ -267,4 +283,17 @@ func (o serveOptions) updates(ctx context.Context, svc *api.Service, gh *github.
 		}}
 	}
 	go svc.Toolchains.RunUpdateDiscovery(ctx, os.Getenv("TOOLCHAIN_UPDATES_GITHUB_TOKEN"), o.updatesInterval)
+}
+
+// urlElicitor asks a caller to open the GitHub App's connect URL. Its
+// requestState is sealed with a key derived from OAUTH_ENCRYPTION_KEY.
+func urlElicitor() (*api.Elicitor, error) {
+	sealer, err := oauthconfig.NewRequestStateSealerFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	if sealer == nil {
+		return nil, errors.New("the GitHub App's grants need OAUTH_ENCRYPTION_KEY")
+	}
+	return urlelicitationmcpgo.New(sealer, urlelicitationmcpgo.WithLogger(slog.Default()))
 }

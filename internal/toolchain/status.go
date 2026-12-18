@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/giantswarm/toolchain-manager/internal/github"
-	"github.com/giantswarm/toolchain-manager/internal/identity"
 	"github.com/giantswarm/toolchain-manager/internal/registry"
 	"github.com/giantswarm/toolchain-manager/internal/source"
 )
@@ -85,9 +84,9 @@ func (c *Catalog) BuildStatus(ctx context.Context, ref, name string, pull int, w
 	if err != nil {
 		return StatusResult{}, err
 	}
-	token, ok := identity.Grant(ctx)
-	if !ok {
-		return StatusResult{Answer: c.grantRequired()}, nil
+	token, err := c.Sources.Credentials.Token(ctx)
+	if err != nil {
+		return StatusResult{}, err
 	}
 	b, err := c.build(ctx, token, src, name, pull)
 	if wait && err == nil {
@@ -104,7 +103,7 @@ func (c *Catalog) BuildStatus(ctx context.Context, ref, name string, pull int, w
 		}
 	}
 	if errors.Is(err, github.ErrRefused) {
-		return StatusResult{Answer: c.grantRequired()}, nil
+		return StatusResult{}, c.Sources.Credentials.Rejected(ctx, token)
 	}
 	if err != nil {
 		return StatusResult{}, err

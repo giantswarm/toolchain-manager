@@ -15,9 +15,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/giantswarm/mcp-oauth/handler"
+	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/giantswarm/toolchain-manager/api/v1alpha1"
 	"github.com/giantswarm/toolchain-manager/internal/github"
-	"github.com/giantswarm/toolchain-manager/internal/identity"
+	"github.com/giantswarm/toolchain-manager/internal/githubgrant"
 	"github.com/giantswarm/toolchain-manager/internal/packages"
 	"github.com/giantswarm/toolchain-manager/internal/packages/alpine"
 	"github.com/giantswarm/toolchain-manager/internal/source"
@@ -43,11 +45,11 @@ func TestSourceToolsAnswerAsTheCaller(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := &Service{ToolchainSources: &source.Manager{
-		Client:    fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.ToolchainSource{}).Build(),
-		Namespace: "agent-platform",
-		Owners:    source.Owners{Groups: []string{"platform-admins"}},
-		GitHub:    &github.Client{API: gh.URL, HTTP: gh.Client()},
-		GrantApp:  "github",
+		Client:      fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.ToolchainSource{}).Build(),
+		Namespace:   "agent-platform",
+		Owners:      source.Owners{Groups: []string{"platform-admins"}},
+		GitHub:      &github.Client{API: gh.URL, HTTP: gh.Client()},
+		Credentials: githubgrant.New(nil, nil),
 	}}
 	svc.Toolchains = &toolchain.Catalog{Sources: svc.ToolchainSources, GitHub: svc.ToolchainSources.GitHub}
 	if svc.Sources, err = packages.NewRegistry(alpine.New(alpine.Config{Fetcher: alpine.DirFetcher("../packages/alpine/testdata/apkindex")})); err != nil {
@@ -85,21 +87,20 @@ func TestSourceToolsAnswerAsTheCaller(t *testing.T) {
 		t.Errorf("remove_source is not marked destructive")
 	}
 
-	dev := identity.ContextWith(context.Background(), &identity.Identity{Subject: "d", Email: "dev@lab.local", EmailVerified: true})
+	dev := handler.ContextWithUserInfo(context.Background(), &providers.UserInfo{ID: "d", Email: "dev@lab.local", EmailVerified: true})
 	args := map[string]any{"repository": "acme/tools", "registry": "registry.acme.io/toolchains", "slackChannel": "#team-tools"}
 
 	var res source.AddResult
-	callAs(t, c, dev, ToolAddSource, args, &res)
-	if res.Status != source.StatusGrantRequired || len(res.Apps) != 1 || res.Apps[0] != "github" {
-		t.Errorf("without the grant: %+v", res)
+	if refused := callRefused(t, c, dev, ToolAddSource, args); refused != githubgrant.ErrNotGranted.Error() {
+		t.Errorf("without the grant: %q", refused)
 	}
 
-	callAs(t, c, identity.ContextWithGrant(dev, "grant"), ToolAddSource, args, &res)
+	callAs(t, c, githubgrant.ContextWithMusterToken(dev, "grant"), ToolAddSource, args, &res)
 	if res.Source == nil || res.Source.Phase != v1alpha1.PhasePending {
 		t.Fatalf("with the grant: %+v", res)
 	}
 
-	admin := identity.ContextWith(context.Background(), &identity.Identity{Subject: "a", Email: "admin@lab.local", EmailVerified: true, Groups: []string{"platform-admins"}})
+	admin := handler.ContextWithUserInfo(context.Background(), &providers.UserInfo{ID: "a", Email: "admin@lab.local", EmailVerified: true, Groups: []string{"platform-admins"}})
 	var approved source.Source
 	callAs(t, c, admin, ToolApproveSource, map[string]any{"source": "acme/tools"}, &approved)
 	if !approved.Offered || approved.ApprovedBy != "admin@lab.local" {
@@ -113,19 +114,19 @@ func TestSourceToolsAnswerAsTheCaller(t *testing.T) {
 	}
 
 	var offered toolchain.ListResult
-	callAs(t, c, identity.ContextWithGrant(dev, "grant"), ToolListToolchains, nil, &offered)
+	callAs(t, c, githubgrant.ContextWithMusterToken(dev, "grant"), ToolListToolchains, nil, &offered)
 	if len(offered.Toolchains) != 1 || offered.Toolchains[0].Name != "jq" || offered.Toolchains[0].Image != "registry.acme.io/toolchains/jq:0.2.0" {
 		t.Errorf("list_toolchains: %+v", offered)
 	}
 
 	t.Run("streamable HTTP catalog", func(t *testing.T) {
-		handler := mcpserver.NewStreamableHTTPServer(NewMCPServer(svc, "test"), mcpserver.WithStateLess(true))
+		mcpHandler := mcpserver.NewStreamableHTTPServer(NewMCPServer(svc, "test"), mcpserver.WithStateLess(true))
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx := identity.ContextWith(r.Context(), &identity.Identity{Subject: "d"})
+			ctx := handler.ContextWithUserInfo(r.Context(), &providers.UserInfo{ID: "d"})
 			if r.Header.Get("Authorization") == "Bearer test-grant" {
-				ctx = identity.ContextWithGrant(ctx, "grant")
+				ctx = githubgrant.ContextWithMusterToken(ctx, "grant")
 			}
-			handler.ServeHTTP(w, r.WithContext(ctx))
+			mcpHandler.ServeHTTP(w, r.WithContext(ctx))
 		}))
 		defer server.Close()
 		wireClient, err := client.NewStreamableHttpClient(server.URL+"/mcp", transport.WithHTTPHeaders(map[string]string{
@@ -139,7 +140,6 @@ func TestSourceToolsAnswerAsTheCaller(t *testing.T) {
 
 		var result toolchain.ListResult
 		callAs(t, wireClient, t.Context(), ToolListToolchains, nil, &result)
-		require.Empty(t, result.Status)
 		require.Len(t, result.Toolchains, 1)
 		require.Len(t, result.Toolchains[0].Published, 2)
 		require.Equal(t, "registry.acme.io/toolchains/jq:0.2.0", result.Toolchains[0].Published[0].Image)
@@ -178,4 +178,21 @@ func callAs(t *testing.T, c *client.Client, ctx context.Context, tool string, ar
 	if err := json.Unmarshal(b, out); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// callRefused calls tool as ctx's caller and returns the tool error's text,
+// failing the test when the call succeeds.
+func callRefused(t *testing.T, c *client.Client, ctx context.Context, tool string, args map[string]any) string {
+	t.Helper()
+	req := mcp.CallToolRequest{}
+	req.Params.Name = tool
+	req.Params.Arguments = args
+	res, err := c.CallTool(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError {
+		t.Fatalf("%s succeeded", tool)
+	}
+	return res.Content[0].(mcp.TextContent).Text
 }

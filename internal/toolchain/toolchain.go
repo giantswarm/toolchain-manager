@@ -21,7 +21,6 @@ import (
 
 	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
 	"github.com/giantswarm/toolchain-manager/internal/github"
-	"github.com/giantswarm/toolchain-manager/internal/identity"
 	"github.com/giantswarm/toolchain-manager/internal/source"
 	"github.com/giantswarm/toolchain-manager/internal/update"
 )
@@ -101,12 +100,9 @@ type Unreachable struct {
 	Inaccessible bool   `json:"inaccessible,omitempty"`
 }
 
-// Answer is what a tool answers when it cannot read without the person:
-// Status source.StatusGrantRequired and the App muster asks them to grant.
+// Answer is a tool's message to the person.
 type Answer struct {
-	Status  string   `json:"status,omitempty"`
-	Apps    []string `json:"apps,omitempty"`
-	Message string   `json:"message"`
+	Message string `json:"message,omitempty"`
 }
 
 // ListResult is list_toolchains' answer.
@@ -140,7 +136,7 @@ func (c *Catalog) List(ctx context.Context, opts ListOptions) (ListResult, error
 	if res.Toolchains == nil {
 		res.Toolchains = []Toolchain{}
 	}
-	if err != nil || res.Status != "" {
+	if err != nil {
 		return res.ListResult, err
 	}
 	if !opts.Deprecated {
@@ -173,14 +169,15 @@ type catalogRead struct {
 // of toolchain name when set, and marks the deprecated toolchains and
 // versions.
 func (c *Catalog) published(ctx context.Context, ref string, names ...string) (catalogRead, error) {
-	if _, ok := identity.FromContext(ctx); !ok {
-		return catalogRead{}, errors.New("no caller")
+	token, err := c.Sources.Credentials.Token(ctx)
+	if err != nil {
+		return catalogRead{}, err
 	}
-	token, ok := identity.Grant(ctx)
-	if !ok {
-		return catalogRead{ListResult: ListResult{Answer: c.grantRequired()}}, nil
+	read, err := c.readPublished(ctx, token, ref, names...)
+	if errors.Is(err, github.ErrRefused) {
+		return catalogRead{}, c.Sources.Credentials.Rejected(ctx, token)
 	}
-	return c.readPublished(ctx, token, ref, names...)
+	return read, err
 }
 
 func (c *Catalog) readPublished(ctx context.Context, token, ref string, names ...string) (catalogRead, error) {
@@ -197,7 +194,7 @@ func (c *Catalog) readPublished(ctx context.Context, token, ref string, names ..
 		releases, err := c.GitHub.Releases(ctx, token, s.Repository)
 		switch {
 		case errors.Is(err, github.ErrRefused):
-			return catalogRead{ListResult: ListResult{Answer: c.grantRequired()}}, nil
+			return catalogRead{}, err
 		case errors.Is(err, github.ErrNotFound):
 			res.Unreachable = append(res.Unreachable, Unreachable{Source: s.Name, Repository: s.Repository,
 				Reason: "the toolchain-manager's GitHub App does not reach it with your sign-in: it is not installed there, or you have no access", Inaccessible: true})
@@ -247,9 +244,9 @@ type DescribeResult struct {
 // offered when empty or latest), of the source ref names when two sources
 // publish it. A deprecated version is described, marked.
 func (c *Catalog) Describe(ctx context.Context, name, ref, version string) (DescribeResult, error) {
-	t, answer, err := c.find(ctx, name, ref)
-	if err != nil || answer.Status != "" {
-		return DescribeResult{Answer: answer}, err
+	t, err := c.find(ctx, name, ref)
+	if err != nil {
+		return DescribeResult{}, err
 	}
 	if v := strings.TrimSpace(version); v != "" && v != "latest" {
 		v = normalizeVersion(v)
@@ -258,12 +255,15 @@ func (c *Catalog) Describe(ctx context.Context, name, ref, version string) (Desc
 		}
 		t = t.at(v)
 	}
-	token, _ := identity.Grant(ctx)
+	token, err := c.Sources.Credentials.Token(ctx)
+	if err != nil {
+		return DescribeResult{}, err
+	}
 	tag := t.Name + "/" + t.Version
 	path := dockerfilePath(t.Name)
 	content, err := c.GitHub.File(ctx, token, t.Repository, path, tag)
 	if errors.Is(err, github.ErrRefused) {
-		return DescribeResult{Answer: c.grantRequired()}, nil
+		return DescribeResult{}, c.Sources.Credentials.Rejected(ctx, token)
 	}
 	if err != nil {
 		return DescribeResult{}, fmt.Errorf("read %s at %s in %s: %w", path, tag, t.Repository, err)
@@ -286,14 +286,14 @@ func (c *Catalog) Describe(ctx context.Context, name, ref, version string) (Desc
 // find is the one published toolchain name, of the source ref names when
 // two sources publish it, at its newest offered version (its newest when
 // none is offered), deprecated versions included.
-func (c *Catalog) find(ctx context.Context, name, ref string) (Toolchain, Answer, error) {
+func (c *Catalog) find(ctx context.Context, name, ref string) (Toolchain, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return Toolchain{}, Answer{}, errors.New("name the toolchain, as list_toolchains shows it")
+		return Toolchain{}, errors.New("name the toolchain, as list_toolchains shows it")
 	}
 	list, err := c.published(ctx, ref, name)
-	if err != nil || list.Status != "" {
-		return Toolchain{}, list.Answer, err
+	if err != nil {
+		return Toolchain{}, err
 	}
 	switch len(list.Toolchains) {
 	case 0:
@@ -301,20 +301,20 @@ func (c *Catalog) find(ctx context.Context, name, ref string) (Toolchain, Answer
 		if len(list.Unreachable) > 0 {
 			msg += fmt.Sprintf(" (%d sources unreachable)", len(list.Unreachable))
 		}
-		return Toolchain{}, Answer{}, errors.New(msg)
+		return Toolchain{}, errors.New(msg)
 	case 1:
 	default:
 		names := make([]string, len(list.Toolchains))
 		for i, t := range list.Toolchains {
 			names[i] = t.Source
 		}
-		return Toolchain{}, Answer{}, fmt.Errorf("toolchain %s is published by the sources %s: name the source", name, strings.Join(names, " and "))
+		return Toolchain{}, fmt.Errorf("toolchain %s is published by the sources %s: name the source", name, strings.Join(names, " and "))
 	}
 	t := list.Toolchains[0]
 	if o, ok := t.offered(); ok {
 		t = t.at(o.Version)
 	}
-	return t, Answer{}, nil
+	return t, nil
 }
 
 // offered returns the offered sources, or the one ref names by name or
@@ -335,15 +335,6 @@ func (c *Catalog) offered(ctx context.Context, ref string) ([]source.Source, err
 		}
 	}
 	return nil, fmt.Errorf("no offered source %s: list_sources shows the sources and whether their toolchains are offered", ref)
-}
-
-func (c *Catalog) grantRequired() Answer {
-	return Answer{
-		Status: source.StatusGrantRequired,
-		Apps:   []string{c.Sources.GrantApp},
-		Message: fmt.Sprintf("grant the toolchain-manager's GitHub App once in muster (core_auth_login app=%s): the toolchains are read from their sources with your sign-in",
-			c.Sources.GrantApp),
-	}
 }
 
 // releaseTag is a toolchain version's release tag, <name>/vX.Y.Z.

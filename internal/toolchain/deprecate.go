@@ -13,9 +13,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/giantswarm/mcp-oauth/handler"
+	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/giantswarm/toolchain-manager/api/v1alpha1"
 	"github.com/giantswarm/toolchain-manager/internal/github"
-	"github.com/giantswarm/toolchain-manager/internal/identity"
+	"github.com/giantswarm/toolchain-manager/internal/source"
 )
 
 // A deprecated toolchain, or a version of it, leaves the offered list: it is
@@ -55,13 +57,13 @@ type DeprecateResult struct {
 // can push to its source, or an installation owner, deprecates it or takes
 // the deprecation back.
 func (c *Catalog) Deprecate(ctx context.Context, in DeprecateInput) (DeprecateResult, error) {
-	id, ok := identity.FromContext(ctx)
-	if !ok {
-		return DeprecateResult{}, errors.New("no authenticated caller")
+	user, ok := handler.UserInfoFromContext(ctx)
+	if !ok || user == nil {
+		return DeprecateResult{}, errors.New("no verified caller")
 	}
-	t, answer, err := c.find(ctx, in.Name, in.Source)
-	if err != nil || answer.Status != "" {
-		return DeprecateResult{Answer: answer}, err
+	t, err := c.find(ctx, in.Name, in.Source)
+	if err != nil {
+		return DeprecateResult{}, err
 	}
 	version := normalizeVersion(in.Version)
 	if version != "" {
@@ -77,7 +79,7 @@ func (c *Catalog) Deprecate(ctx context.Context, in DeprecateInput) (DeprecateRe
 	if version != "" && t.Deprecated != nil && !in.Restore {
 		return DeprecateResult{}, fmt.Errorf("toolchain %s is deprecated with every version already, by %s", t.Name, t.Deprecated.By)
 	}
-	if err := c.mayDeprecate(ctx, id, t.Repository); err != nil {
+	if err := c.mayDeprecate(ctx, user, t.Repository); err != nil {
 		return DeprecateResult{}, err
 	}
 	key := client.ObjectKey{Namespace: c.Sources.Namespace, Name: deprecationName(t.Repository, t.Name, version)}
@@ -119,7 +121,7 @@ func (c *Catalog) Deprecate(ctx context.Context, in DeprecateInput) (DeprecateRe
 		ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
 		Spec: v1alpha1.ToolchainDeprecationSpec{
 			Repository: t.Repository, Toolchain: t.Name, Version: version,
-			Reason: strings.TrimSpace(in.Reason), DeprecatedBy: id.String(),
+			Reason: strings.TrimSpace(in.Reason), DeprecatedBy: source.CallerName(user),
 		},
 	}
 	if err := c.Sources.Client.Create(ctx, dep); err != nil {
@@ -143,13 +145,18 @@ func (c *Catalog) Deprecate(ctx context.Context, in DeprecateInput) (DeprecateRe
 
 // mayDeprecate allows an installation owner, and a person who can push to
 // the source, as their App token shows.
-func (c *Catalog) mayDeprecate(ctx context.Context, id *identity.Identity, repository string) error {
-	if c.Sources.Owners.Owns(id) {
+func (c *Catalog) mayDeprecate(ctx context.Context, user *providers.UserInfo, repository string) error {
+	if c.Sources.Owners.Owns(user) {
 		return nil
 	}
-	token, _ := identity.Grant(ctx)
+	token, err := c.Sources.Credentials.Token(ctx)
+	if err != nil {
+		return err
+	}
 	repo, err := c.GitHub.Repository(ctx, token, repository)
 	switch {
+	case errors.Is(err, github.ErrRefused):
+		return c.Sources.Credentials.Rejected(ctx, token)
 	case errors.Is(err, github.ErrNotFound):
 		return fmt.Errorf("the toolchain-manager's GitHub App does not reach %s with your sign-in: it is not installed there, or you have no access", repository)
 	case err != nil:

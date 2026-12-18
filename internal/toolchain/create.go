@@ -9,7 +9,6 @@ import (
 
 	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
 	"github.com/giantswarm/toolchain-manager/internal/github"
-	"github.com/giantswarm/toolchain-manager/internal/identity"
 	"github.com/giantswarm/toolchain-manager/internal/source"
 )
 
@@ -74,13 +73,13 @@ func (c *Catalog) Create(ctx context.Context, ref, name, content string) (Create
 	if err != nil {
 		return CreateResult{}, err
 	}
-	token, ok := identity.Grant(ctx)
-	if !ok {
-		return CreateResult{Answer: c.grantRequired()}, nil
+	token, err := c.Sources.Credentials.Token(ctx)
+	if err != nil {
+		return CreateResult{}, err
 	}
 	created, err := c.open(ctx, token, src, name, content)
 	if errors.Is(err, github.ErrRefused) {
-		return CreateResult{Answer: c.grantRequired()}, nil
+		return CreateResult{}, c.Sources.Credentials.Rejected(ctx, token)
 	}
 	if err != nil {
 		return CreateResult{}, err

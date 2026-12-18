@@ -14,7 +14,6 @@ import (
 
 	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
 	"github.com/giantswarm/toolchain-manager/internal/github"
-	"github.com/giantswarm/toolchain-manager/internal/identity"
 	"github.com/giantswarm/toolchain-manager/internal/source"
 	"github.com/giantswarm/toolchain-manager/internal/update"
 )
@@ -59,11 +58,11 @@ func (c *Catalog) RunUpdateDiscovery(ctx context.Context, token string, interval
 
 func (c *Catalog) checkUpdates(ctx context.Context, token string) error {
 	list, err := c.readPublished(ctx, token, "")
+	if errors.Is(err, github.ErrRefused) {
+		return errors.New("GitHub refused the background credential")
+	}
 	if err != nil {
 		return err
-	}
-	if list.Status != "" {
-		return errors.New("GitHub refused the background credential")
 	}
 	var failures []error
 	for _, source := range list.Unreachable {
@@ -131,9 +130,9 @@ func (c *Catalog) Update(ctx context.Context, ref, name string, only []string) (
 	if c.Updater == nil {
 		return UpdateResult{}, errors.New("updates are not served")
 	}
-	t, answer, err := c.find(ctx, name, ref)
-	if err != nil || answer.Status != "" {
-		return UpdateResult{Answer: answer}, err
+	t, err := c.find(ctx, name, ref)
+	if err != nil {
+		return UpdateResult{}, err
 	}
 	if _, ok := t.offered(); !ok {
 		return UpdateResult{}, fmt.Errorf("toolchain %s is deprecated: restore it before updating it", t.Name)
@@ -142,15 +141,15 @@ func (c *Catalog) Update(ctx context.Context, ref, name string, only []string) (
 	if err != nil {
 		return UpdateResult{}, err
 	}
-	token, ok := identity.Grant(ctx)
-	if !ok {
-		return UpdateResult{Answer: c.grantRequired()}, nil
+	token, err := c.Sources.Credentials.Token(ctx)
+	if err != nil {
+		return UpdateResult{}, err
 	}
 	tag := t.Name + "/" + t.Version
 	path := dockerfilePath(t.Name)
 	current, err := c.GitHub.File(ctx, token, t.Repository, path, tag)
 	if errors.Is(err, github.ErrRefused) {
-		return UpdateResult{Answer: c.grantRequired()}, nil
+		return UpdateResult{}, c.Sources.Credentials.Rejected(ctx, token)
 	}
 	if err != nil {
 		return UpdateResult{}, fmt.Errorf("read %s at %s in %s: %w", path, tag, t.Repository, err)

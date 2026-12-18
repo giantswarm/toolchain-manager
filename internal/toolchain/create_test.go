@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,8 +15,8 @@ import (
 	"time"
 
 	"github.com/giantswarm/toolchain-manager/internal/github"
+	"github.com/giantswarm/toolchain-manager/internal/githubgrant"
 	"github.com/giantswarm/toolchain-manager/internal/registry"
-	"github.com/giantswarm/toolchain-manager/internal/source"
 )
 
 // fakeSource is acme/tools as GitHub answers the token "grant": main at
@@ -265,9 +266,8 @@ func TestCreateHoldsAHandWrittenDockerfileToItsName(t *testing.T) {
 	if _, err := c.Create(as("grant"), "", "jq", strings.ReplaceAll(handWritten, `name="go"`, `name="jq"`)); err == nil || !strings.Contains(err.Error(), "cannot push") {
 		t.Errorf("create without push access = %v", err)
 	}
-	none, err := c.Create(as(""), "", "jq", strings.ReplaceAll(handWritten, `name="go"`, `name="jq"`))
-	if err != nil || none.Status != source.StatusGrantRequired {
-		t.Errorf("without the grant = %+v, %v", none, err)
+	if _, err := c.Create(as(""), "", "jq", strings.ReplaceAll(handWritten, `name="go"`, `name="jq"`)); !errors.Is(err, githubgrant.ErrNotGranted) {
+		t.Errorf("without the grant = %v", err)
 	}
 }
 
@@ -394,9 +394,8 @@ func TestBuildStatusRefuses(t *testing.T) {
 			}
 		})
 	}
-	none, err := c.BuildStatus(as(""), "", "jq", 0, false)
-	if err != nil || none.Status != source.StatusGrantRequired {
-		t.Errorf("without the grant = %+v, %v", none, err)
+	if _, err := c.BuildStatus(as(""), "", "jq", 0, false); !errors.Is(err, githubgrant.ErrNotGranted) {
+		t.Errorf("without the grant = %v", err)
 	}
 	two := newCatalog(t, platform)
 	if _, err := two.BuildStatus(as("grant"), "", "jq", 0, false); err == nil || !strings.Contains(err.Error(), "name the source") {

@@ -2,6 +2,7 @@ package toolchain
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,15 +15,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/giantswarm/mcp-oauth/handler"
+	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/giantswarm/toolchain-manager/api/v1alpha1"
 	"github.com/giantswarm/toolchain-manager/internal/github"
-	"github.com/giantswarm/toolchain-manager/internal/identity"
+	"github.com/giantswarm/toolchain-manager/internal/githubgrant"
 	"github.com/giantswarm/toolchain-manager/internal/source"
 )
 
 const ns = "agent-platform"
 
-var alice = &identity.Identity{Subject: "a", Email: "alice@example.com", EmailVerified: true}
+var alice = &providers.UserInfo{ID: "a", Email: "alice@example.com", EmailVerified: true}
 
 // handWritten is a hand-written Dockerfile's tail, as giantswarm/agent-toolchains'
 // go toolchain labels its image.
@@ -106,10 +109,10 @@ func newCatalog(t *testing.T, configured ...source.Configured) *Catalog {
 			src("acme-tools", "acme/tools", v1alpha1.PhaseApproved),
 			src("acme-pending", "acme/pending", v1alpha1.PhasePending),
 		).Build(),
-		Namespace:  ns,
-		Configured: configured,
-		GitHub:     gh,
-		GrantApp:   "github",
+		Namespace:   ns,
+		Configured:  configured,
+		GitHub:      gh,
+		Credentials: githubgrant.New(nil, nil),
 	}
 	if err := m.Validate(); err != nil {
 		t.Fatal(err)
@@ -120,7 +123,7 @@ func newCatalog(t *testing.T, configured ...source.Configured) *Catalog {
 var platform = source.Configured{Repository: "giantswarm/agent-toolchains", Registry: "gsoci.azurecr.io/giantswarm/agent-toolchains"}
 
 func as(grant string) context.Context {
-	return identity.ContextWithGrant(identity.ContextWith(context.Background(), alice), grant)
+	return githubgrant.ContextWithMusterToken(handler.ContextWithUserInfo(context.Background(), alice), grant)
 }
 
 func TestListShowsTheOfferedSourcesPublishedToolchains(t *testing.T) {
@@ -167,18 +170,15 @@ func TestListShowsTheOfferedSourcesPublishedToolchains(t *testing.T) {
 
 func TestListNeedsTheGrant(t *testing.T) {
 	c := newCatalog(t, platform)
-	for name, grant := range map[string]string{"no grant in muster": "", "grant refused": "revoked"} {
+	for name, grant := range map[string]string{"no grant": "", "grant refused": "revoked"} {
 		t.Run(name, func(t *testing.T) {
 			res, err := c.List(as(grant), ListOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if res.Status != source.StatusGrantRequired || !reflect.DeepEqual(res.Apps, []string{"github"}) || len(res.Toolchains) != 0 {
-				t.Errorf("res = %+v, want grant_required naming github", res)
+			if !errors.Is(err, githubgrant.ErrNotGranted) || len(res.Toolchains) != 0 {
+				t.Errorf("res = %+v, %v, want the grant asked for", res, err)
 			}
 		})
 	}
-	if _, err := c.List(context.Background(), ListOptions{}); err == nil || !strings.Contains(err.Error(), "no caller") {
+	if _, err := c.List(context.Background(), ListOptions{}); err == nil || !strings.Contains(err.Error(), "no verified caller") {
 		t.Errorf("listed without a caller: %v", err)
 	}
 }
@@ -227,9 +227,8 @@ func TestDescribeReadsTheVersionsLabels(t *testing.T) {
 		})
 	}
 
-	none, err := c.Describe(as(""), "helm", "", "")
-	if err != nil || none.Status != source.StatusGrantRequired {
-		t.Errorf("without the grant = %+v, %v", none, err)
+	if _, err := c.Describe(as(""), "helm", "", ""); !errors.Is(err, githubgrant.ErrNotGranted) {
+		t.Errorf("without the grant = %v", err)
 	}
 }
 

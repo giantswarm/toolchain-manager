@@ -35,7 +35,7 @@ func addSourceTools(s *mcpserver.MCPServer, m *source.Manager) {
 	), t.list)
 
 	s.AddTool(mcp.NewTool(ToolAddSource,
-		mcp.WithDescription("Add a GitHub repository as a toolchain source. The toolchain-manager's GitHub App must be installed on it (its owner installs it once: that is the grant to read it, open pull requests and read its CI), checked with your own grant of the App in muster, and you must be able to push to it. Its CI builds and publishes its toolchains with its own credentials to its registry. A source you add waits for the installation owner's approval (approve_source) before its toolchains are offered; an owner's own source is approved by adding it. Answers status grant_required while you have not granted the App in muster, install_required while the App does not reach the repository."),
+		mcp.WithDescription("Add a GitHub repository as a toolchain source. The toolchain-manager's GitHub App must be installed on it (its owner installs it once: that is the grant to read it, open pull requests and read its CI), checked with your own authorization of the App, and you must be able to push to it. Its CI builds and publishes its toolchains with its own credentials to its registry. A source you add waits for the installation owner's approval (approve_source) before its toolchains are offered; an owner's own source is approved by adding it. Answers status install_required while the App does not reach the repository."),
 		mcp.WithString("repository", mcp.Required(), mcp.Description("The repository, owner/name or its https://github.com/ URL")),
 		mcp.WithString("registry", mcp.Required(), mcp.Description("Image repository prefix the source's toolchains publish under, <registry>/<name>, such as registry.example.com/team/toolchains")),
 		mcp.WithString("slackChannel", mcp.Required(), mcp.Description("Slack channel of the team that owns the source: its ID (C0123ABCDE), which the outdated notices are posted to, or its name such as #team-toolchains, which shows it only")),
@@ -75,7 +75,7 @@ type SourcesResult struct {
 func (t *sourceTools) list(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	list, err := t.m.List(ctx)
 	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
+		return toolError(err)
 	}
 	names := make([]string, len(list))
 	for i, s := range list {
@@ -87,11 +87,11 @@ func (t *sourceTools) list(ctx context.Context, _ mcp.CallToolRequest) (*mcp.Cal
 func (t *sourceTools) add(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	var in source.AddInput
 	if err := req.BindArguments(&in); err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
+		return toolError(err)
 	}
 	res, err := t.m.Add(ctx, in)
 	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
+		return toolError(err)
 	}
 	return mcp.NewToolResultStructured(res, res.Message), nil
 }
@@ -99,7 +99,7 @@ func (t *sourceTools) add(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 func (t *sourceTools) approve(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	src, err := t.m.Approve(ctx, req.GetString("source", ""))
 	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
+		return toolError(err)
 	}
 	return mcp.NewToolResultStructured(src, fmt.Sprintf("%s approved by %s: its contract-checked toolchains are offered", src.Repository, src.ApprovedBy)), nil
 }
@@ -107,7 +107,7 @@ func (t *sourceTools) approve(ctx context.Context, req mcp.CallToolRequest) (*mc
 func (t *sourceTools) remove(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	src, err := t.m.Remove(ctx, req.GetString("source", ""))
 	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
+		return toolError(err)
 	}
 	return mcp.NewToolResultStructured(src, fmt.Sprintf("%s removed: its toolchains are no longer offered", src.Repository)), nil
 }
