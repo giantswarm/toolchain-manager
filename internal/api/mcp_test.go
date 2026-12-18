@@ -29,7 +29,7 @@ import (
 // The golden files under testdata/golden: each toolchains/<case>/Dockerfile
 // is built and checked with the toolchain contract in CI
 // (.github/workflows/toolchain-contract.yaml); init/ is init_source's output.
-var update = flag.Bool("update", false, "rewrite the golden files")
+var updateGolden = flag.Bool("update", false, "rewrite the golden files")
 
 // golangciLint is the golangci-lint release the fake GitHub serves, with the
 // real assets' URLs and digests, so the golden Dockerfile builds.
@@ -101,7 +101,7 @@ func call(t *testing.T, c *client.Client, tool string, args map[string]any, out 
 func golden(t *testing.T, path, got string) {
 	t.Helper()
 	path = filepath.Join("testdata", "golden", path)
-	if *update {
+	if *updateGolden {
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 			t.Fatal(err)
 		}

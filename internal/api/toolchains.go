@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 
+	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
+
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
@@ -38,7 +40,7 @@ func addToolchainTools(s *mcpserver.MCPServer, c *toolchain.Catalog) {
 
 	s.AddTool(mcp.NewTool(ToolListToolchains, append([]mcp.ToolOption{
 		mcp.WithOutputSchema[toolchain.ListResult](),
-		mcp.WithDescription("Read-only. List the toolchains the installation offers: every toolchain an offered source (list_sources) has published, which its CI does only once it keeps the toolchain contract, and nobody deprecated. Each with its source, the newest offered version with its image <registry>/<name>:X.Y.Z, its published versions (newest first) and under published each of them with its image, when it was published, and its release link. agent-manager's start_session takes a toolchain at any version listed here, the newest when none is named, and refuses any other. A source your sign-in does not reach is listed under unreachable."),
+		tooldescmcpgo.Describe("List the toolchains the installation offers, each with its published versions and images.", "Read-only. Every toolchain an offered source (list_sources) published, which its CI does only once it keeps the toolchain contract, and nobody deprecated: its source, the newest offered version with its image <registry>/<name>:X.Y.Z, and under published every version, newest first, with its image, publication time and release link. A session starts a toolchain at a version listed here only. Sources your authorization does not reach are listed under unreachable."),
 		mcp.WithString("name", mcp.Description("Only this toolchain")),
 		mcp.WithArray("names", mcp.WithStringItems(), mcp.Description("Only these toolchains. Omit to list all names. Use either name or names.")),
 		mcp.WithBoolean("deprecated", mcp.Description("List the deprecated toolchains and versions too, marked deprecated (default false)")),
@@ -46,14 +48,16 @@ func addToolchainTools(s *mcpserver.MCPServer, c *toolchain.Catalog) {
 	}, hints...)...), t.list)
 
 	s.AddTool(mcp.NewTool(ToolDescribeToolchain, append([]mcp.ToolOption{
-		mcp.WithDescription("Read-only. Describe a published toolchain at one version, the newest by default: its image, the Harnesses it serves, each tool with its version command, the pinned packages and binaries and the egress its tools need, as the version's Dockerfile labels the image, and whether the toolchain-manager wrote that Dockerfile (add_packages and add_binary change it) or it is hand-written."),
+		mcp.WithOutputSchema[toolchain.DescribeResult](),
+		tooldescmcpgo.Describe("Describe a published toolchain at one version: its image, Harnesses, tools, pins and egress.", "Read-only. The newest version by default. Each tool comes with its version command, and the pinned packages and binaries and the egress its tools need as the version's Dockerfile labels the image, with whether the toolchain-manager wrote that Dockerfile (add_packages and add_binary change it) or it is hand-written."),
 		mcp.WithString("name", mcp.Required(), mcp.Description("The toolchain's name, as list_toolchains shows it")),
 		mcp.WithString("version", mcp.Description("A published version, vX.Y.Z; default the newest (latest)")),
 		source,
 	}, hints...)...), t.describe)
 
 	s.AddTool(mcp.NewTool(ToolCreateToolchain,
-		mcp.WithDescription("Writes to a repository. Open a pull request, as you, in an offered source (list_sources) that adds a new toolchain: its Dockerfile at toolchains/<name>/Dockerfile on the branch toolchain/<name>. Pass the Dockerfile add_packages or add_binary returned, or a hand-written one (advanced mode) whose final stage labels io.giantswarm.toolchain.name with the name. The source's CI runs the toolchain contract check on the pull request, and its merge publishes the image <registry>/<name>:X.Y.Z and latest; toolchain_build_status follows it. A toolchain the source already has, or one with an open pull request, is refused. Needs push access to the source."),
+		mcp.WithOutputSchema[toolchain.CreateResult](),
+		tooldescmcpgo.Describe("Open a pull request, as you, that adds a new toolchain to an offered source.", "Writes to the source: its Dockerfile at toolchains/<name>/Dockerfile on a branch toolchain/<name>_<suffix>. Pass the Dockerfile add_packages or add_binary returned, or a hand-written one whose final stage labels io.giantswarm.toolchain.name with the name. The source's CI checks the toolchain contract, and the merge publishes <registry>/<name>:X.Y.Z and latest; toolchain_build_status follows it. A toolchain the source has, or one with an open pull request, is refused. Needs push access."),
 		mcp.WithString("dockerfile", mcp.Required(), mcp.Description("The toolchain's Dockerfile, as add_packages or add_binary returned it, or hand-written")),
 		mcp.WithString("name", mcp.Description("The toolchain's name ([a-z0-9-]); default the name of a Dockerfile the manager wrote, required for a hand-written one")),
 		mcp.WithString("source", mcp.Description("The source to open it in: its name or repository (owner/name), as list_sources shows it; required when more than one is offered")),
@@ -64,16 +68,18 @@ func addToolchainTools(s *mcpserver.MCPServer, c *toolchain.Catalog) {
 	), t.create)
 
 	s.AddTool(mcp.NewTool(ToolBuildStatus, append([]mcp.ToolOption{
-		mcp.WithDescription("Read-only. The build state of a toolchain's pull request, the newest create_toolchain opened (branch toolchain/<name>) or the one pull names: queued (no CI job started), checking (its checks run, the toolchain contract among them), checked (all passed, waiting for its merge), building (merged, the release runs), published (with its version, image and release), failed (with the failing job's log), unreleased (merged, no release of it) or closed. With wait it waits up to 25 seconds for the state to move, so calling it again follows the build without polling by hand."),
+		mcp.WithOutputSchema[toolchain.StatusResult](),
+		tooldescmcpgo.Describe("Follow a toolchain's pull request from its checks to its published image.", "Read-only. The newest pull request create_toolchain opened for the toolchain, or the one pull names, is queued, checking (its checks, the toolchain contract among them, run), checked (waits for its merge), building (merged, the release runs), published (with version, image and release), failed (with the failing job's log), unreleased (merged, no release) or closed. With wait it waits up to 25 seconds for the state to move."),
 		mcp.WithString("name", mcp.Required(), mcp.Description("The toolchain's name")),
-		mcp.WithNumber("pull", mcp.Description("The pull request's number; default the newest from toolchain/<name>")),
+		mcp.WithNumber("pull", mcp.Description("The pull request's number; default the newest create_toolchain opened for it")),
 		mcp.WithBoolean("wait", mcp.Description("Wait for the state to move, up to 25 seconds (default false)")),
 		mcp.WithString("source", mcp.Description("The source: its name or repository (owner/name), as list_sources shows it; required when more than one is offered")),
 	}, hints...)...), t.status)
 
 	if c.Updater != nil {
 		s.AddTool(mcp.NewTool(ToolUpdate,
-			mcp.WithDescription("Writes to a repository. Update a toolchain the toolchain-manager wrote: open a pull request, as you, on the branch toolchain-update/<name> that re-pins its newest offered version's outdated packages and binaries to their newest versions (every outdated one, or those packages names), its tools, Harnesses and egress unchanged. It arms auto-merge, so it merges once the source's required reviews and checks, the toolchain contract check among them, pass: a reviewer of the source decides, the toolchain-manager never approves it. A hand-written toolchain is refused, and so is a toolchain with an open update. Needs push access to the source."),
+			mcp.WithOutputSchema[toolchain.UpdateResult](),
+			tooldescmcpgo.Describe("Open a pull request, as you, that re-pins a toolchain's outdated packages and binaries.", "Writes to the source, on a branch toolchain-update/<name>_<suffix>: every outdated pin of its newest offered version, or those packages names, moves to its newest version, its tools, Harnesses and egress unchanged. Auto-merge is armed, so the source's required reviews and checks decide; the toolchain-manager never approves it. A hand-written toolchain, or one with an open update, is refused. Needs push access."),
 			mcp.WithString("name", mcp.Required(), mcp.Description("The toolchain's name, as list_toolchains shows it")),
 			mcp.WithArray("packages", mcp.Description("Only these outdated packages or binaries, by name; default every outdated one"), mcp.WithStringItems()),
 			source,
@@ -85,7 +91,8 @@ func addToolchainTools(s *mcpserver.MCPServer, c *toolchain.Catalog) {
 	}
 
 	s.AddTool(mcp.NewTool(ToolDeprecate,
-		mcp.WithDescription("Writes to the installation. Deprecate a published toolchain, or one of its versions, as you: it leaves list_toolchains, so agent-manager starts no new Session on it, while its release and image stay, so a Session that holds its digest, suspended or not, keeps resuming on it. Without confirm the tool only previews the change. Inspect usage with the session manager before confirming. With confirm it is deprecated; with restore a deprecation is taken back. Needs push access to the toolchain's source, or an installation owner."),
+		mcp.WithOutputSchema[toolchain.DeprecateResult](),
+		tooldescmcpgo.Describe("Deprecate a published toolchain or one of its versions, as you, so new sessions no longer start it.", "Writes to the installation. It leaves list_toolchains while its release and image stay, so a session that holds its digest keeps resuming on it. Without confirm the change is only previewed; check which sessions use it before confirming. restore takes a deprecation back. Needs push access to its source, or an installation owner."),
 		mcp.WithString("name", mcp.Required(), mcp.Description("The toolchain's name, as list_toolchains shows it")),
 		mcp.WithString("version", mcp.Description("One published version, vX.Y.Z; default the whole toolchain with every version")),
 		mcp.WithString("reason", mcp.Description("Why, for the people whose agents name it")),

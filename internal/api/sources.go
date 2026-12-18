@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
+
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
@@ -27,7 +29,8 @@ func addSourceTools(s *mcpserver.MCPServer, m *source.Manager) {
 	ref := mcp.WithString("source", mcp.Required(), mcp.Description("The source's name or repository (owner/name), as list_sources shows it"))
 
 	s.AddTool(mcp.NewTool(ToolListSources,
-		mcp.WithDescription("Read-only. List the installation's toolchain sources: those its configuration names (approved by being named there) and those people added, each with its repository, the registry its toolchains publish under, its owning team's Slack channel, who added and approved it, and whether its toolchains are offered."),
+		mcp.WithOutputSchema[SourcesResult](),
+		tooldescmcpgo.Describe("List the installation's toolchain sources and whether their toolchains are offered.", "Read-only. The sources the configuration names, approved by being named there, and those people added, each with its repository, the registry its toolchains publish under, its owning team's Slack channel, and who added and approved it."),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),
@@ -35,10 +38,11 @@ func addSourceTools(s *mcpserver.MCPServer, m *source.Manager) {
 	), t.list)
 
 	s.AddTool(mcp.NewTool(ToolAddSource,
-		mcp.WithDescription("Add a GitHub repository as a toolchain source. The toolchain-manager's GitHub App must be installed on it (its owner installs it once: that is the grant to read it, open pull requests and read its CI), checked with your own authorization of the App, and you must be able to push to it. Its CI builds and publishes its toolchains with its own credentials to its registry. A source you add waits for the installation owner's approval (approve_source) before its toolchains are offered; an owner's own source is approved by adding it. Answers status install_required while the App does not reach the repository."),
+		mcp.WithOutputSchema[source.AddResult](),
+		tooldescmcpgo.Describe("Add a GitHub repository as a toolchain source, as you; it waits for an owner's approval unless you are one.", "The toolchain-manager's GitHub App must be installed on the repository, which grants it what it needs, and you must be able to push to it: status install_required names where the App is installed. The source's CI builds and publishes its toolchains to its registry with its own credentials. Its toolchains are offered once approve_source approved it."),
 		mcp.WithString("repository", mcp.Required(), mcp.Description("The repository, owner/name or its https://github.com/ URL")),
 		mcp.WithString("registry", mcp.Required(), mcp.Description("Image repository prefix the source's toolchains publish under, <registry>/<name>, such as registry.example.com/team/toolchains")),
-		mcp.WithString("slackChannel", mcp.Required(), mcp.Description("Slack channel of the team that owns the source: its ID (C0123ABCDE), which the outdated notices are posted to, or its name such as #team-toolchains, which shows it only")),
+		mcp.WithString("slackChannel", mcp.Required(), mcp.Description("The owning team's Slack channel: its ID (C0123ABCDE), which receives the outdated notices, or a name such as #team-toolchains, shown only")),
 		mcp.WithString("team", mcp.Description("The owning GitHub team's slug, such as team-toolchains")),
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(false),
@@ -47,7 +51,8 @@ func addSourceTools(s *mcpserver.MCPServer, m *source.Manager) {
 	), t.add)
 
 	s.AddTool(mcp.NewTool(ToolApproveSource,
-		mcp.WithDescription("Approve an added toolchain source, as the installation's owner: its contract-checked toolchains are then offered, with no further approval. Approving an approved source changes nothing."),
+		mcp.WithOutputSchema[source.Source](),
+		tooldescmcpgo.Describe("Approve an added toolchain source, as an installation owner, so its toolchains are offered.", "Its contract-checked toolchains are then offered with no further approval. Approving an approved source changes nothing."),
 		ref,
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(false),
@@ -56,7 +61,8 @@ func addSourceTools(s *mcpserver.MCPServer, m *source.Manager) {
 	), t.approve)
 
 	s.AddTool(mcp.NewTool(ToolRemoveSource,
-		mcp.WithDescription("Remove an added toolchain source, as the person who added it or the installation's owner: its toolchains are no longer offered. Nothing in the repository or its registry changes. A source the installation's configuration names is removed there."),
+		mcp.WithOutputSchema[source.Source](),
+		tooldescmcpgo.Describe("Remove an added toolchain source, as the person who added it or an installation owner.", "Its toolchains are no longer offered. Nothing in the repository or its registry changes. A source the installation's configuration names is removed there."),
 		ref,
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(true),
