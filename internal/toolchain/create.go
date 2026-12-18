@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/giantswarm/gitops-commit/forge"
+	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
 	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/source"
@@ -20,7 +22,7 @@ var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 // Branch is the branch create_toolchain opens a toolchain's pull request
 // from, which toolchain_build_status follows.
-func Branch(name string) string { return "toolchain/" + name }
+func CreateBranchPrefix(name string) string { return "toolchain/" + name }
 
 // Created is create_toolchain's pull request.
 type Created struct {
@@ -101,49 +103,36 @@ func (c *Catalog) open(ctx context.Context, token string, src source.Source, nam
 	if !repo.Writable() {
 		return nil, fmt.Errorf("you cannot push to %s: a toolchain's pull request is opened as you", src.Repository)
 	}
-	path := "toolchains/" + name + "/Dockerfile"
-	switch _, err := c.GitHub.File(ctx, token, src.Repository, path, repo.DefaultBranch); {
-	case err == nil:
-		return nil, fmt.Errorf("%s already has toolchain %s (%s on %s): describe_toolchain shows it", src.Repository, name, path, repo.DefaultBranch)
-	case !errors.Is(err, github.ErrNotFound):
-		return nil, err
-	}
-	base, err := c.GitHub.Branch(ctx, token, src.Repository, repo.DefaultBranch)
+	target, err := github.Repo(src.Repository)
 	if err != nil {
-		return nil, fmt.Errorf("read %s's %s: %w", src.Repository, repo.DefaultBranch, err)
-	}
-	branch := Branch(name)
-	_, err = c.GitHub.Branch(ctx, token, src.Repository, branch)
-	exists := err == nil
-	if err != nil && !errors.Is(err, github.ErrNotFound) {
 		return nil, err
 	}
-	if exists {
-		prs, err := c.GitHub.PullsFrom(ctx, token, src.Repository, branch)
-		if err != nil {
-			return nil, err
-		}
-		for _, pr := range prs {
-			if pr.State == "open" {
-				return nil, fmt.Errorf("toolchain %s has an open pull request, %s: toolchain_build_status follows it", name, pr.HTMLURL)
-			}
-		}
+	remote, err := c.Remotes(token)
+	if err != nil {
+		return nil, err
 	}
-	// A branch left by a closed pull request starts over from the base.
-	if err := c.GitHub.SetBranch(ctx, token, src.Repository, branch, base, !exists); err != nil {
-		return nil, fmt.Errorf("branch %s: %w", branch, err)
-	}
+	path := dockerfilePath(name)
 	title := fmt.Sprintf("feat(%s): add the %s toolchain", name, name)
-	if err := c.GitHub.PutFile(ctx, token, src.Repository, branch, path, title, "", []byte(content)); err != nil {
-		return nil, fmt.Errorf("commit %s: %w", path, err)
+	// Each attempt gets a branch of its own, so a closed pull request's
+	// commits never come back; a toolchain has one open pull request at a
+	// time, and a Dockerfile already on the base is refused before any write.
+	pr, err := forge.OpenOne(ctx, remote, CreateBranchPrefix(name), forge.Request{Title: title, Body: pullBody(name, src, content)}, []forge.Change{{
+		Location: provenance.Location{Repository: target, Branch: repo.DefaultBranch},
+		Files:    map[string][]byte{path: []byte(content)},
+		Added:    []string{path},
+	}})
+	if open, ok := errors.AsType[*forge.PullRequestConflictError](err); ok {
+		return nil, fmt.Errorf("toolchain %s has an open pull request, %s: toolchain_build_status follows it", name, open.Existing.URL)
 	}
-	pr, err := c.GitHub.CreatePull(ctx, token, src.Repository, branch, repo.DefaultBranch, title, pullBody(name, src, content))
+	if errors.Is(err, forge.ErrFileExists) {
+		return nil, fmt.Errorf("%s already has toolchain %s (%s on %s): describe_toolchain shows it", src.Repository, name, path, repo.DefaultBranch)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("open the pull request: %w", err)
+		return nil, fmt.Errorf("open the pull request: %w", github.RemoteError(err))
 	}
 	return &Created{
 		Toolchain: name, Source: src.Name, Repository: src.Repository,
-		Pull: pr.Number, PullURL: pr.HTMLURL, Branch: branch, Path: path,
+		Pull: pr.Number, PullURL: pr.URL, Branch: pr.Head, Path: path,
 	}, nil
 }
 

@@ -53,7 +53,7 @@ func releases(t *testing.T, latest string) (*github.Client, binaries.Resolver) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": tag, "assets": assets})
 	}))
 	t.Cleanup(srv.Close)
-	return &github.Client{API: srv.URL, HTTP: srv.Client()}, binaries.Resolver{API: srv.URL, Client: srv.Client()}
+	return &github.Client{API: srv.URL, HTTP: srv.Client()}, binaries.Resolver{Releases: &github.Client{API: srv.URL, HTTP: srv.Client()}, Client: srv.Client()}
 }
 
 func newUpdater(t *testing.T, latest string) *Updater {

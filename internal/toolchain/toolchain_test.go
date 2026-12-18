@@ -2,6 +2,8 @@ package toolchain
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -57,7 +59,7 @@ func gitHubFor(t *testing.T) *github.Client {
 			return
 		}
 		switch r.URL.Path + "?" + r.URL.RawQuery {
-		case "/repos/giantswarm/agent-toolchains/releases?per_page=100&page=1":
+		case "/repos/giantswarm/agent-toolchains/releases?per_page=100":
 			_, _ = w.Write([]byte(`[
 				{"tag_name":"go/v0.10.0","html_url":"https://github.com/giantswarm/agent-toolchains/releases/tag/go/v0.10.0","published_at":"2026-10-22T16:29:00Z"},
 				{"tag_name":"go/v0.11.0","draft":true},
@@ -65,9 +67,9 @@ func gitHubFor(t *testing.T) *github.Client {
 				{"tag_name":"go/v0.9.0","published_at":"2026-10-20T10:00:00Z"},
 				{"tag_name":"v1.0.0"}
 			]`))
-		case "/repos/acme/tools/releases?per_page=100&page=1":
+		case "/repos/acme/tools/releases?per_page=100":
 			_, _ = w.Write([]byte(`[{"tag_name":"helm/v0.1.0","published_at":"2026-10-23T08:00:00Z"},{"tag_name":"go/v0.1.0"}]`))
-		case "/repos/acme/pending/releases?per_page=100&page=1":
+		case "/repos/acme/pending/releases?per_page=100":
 			_, _ = w.Write([]byte(`[{"tag_name":"jq/v0.1.0"}]`))
 		case "/repos/giantswarm/agent-toolchains?":
 			_, _ = w.Write([]byte(`{"full_name":"giantswarm/agent-toolchains","default_branch":"main","permissions":{"push":true}}`))
@@ -75,19 +77,21 @@ func gitHubFor(t *testing.T) *github.Client {
 			_, _ = w.Write([]byte(`{"full_name":"acme/tools","default_branch":"main","permissions":{"pull":true}}`))
 		case "/repos/giantswarm/agent-toolchains/contents/toolchains/go/Dockerfile?ref=go%2Fv0.9.0",
 			"/repos/giantswarm/agent-toolchains/contents/toolchains/go/Dockerfile?ref=go%2Fv0.10.0":
-			if r.Header.Get("Accept") != "application/vnd.github.raw+json" {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			_, _ = w.Write([]byte(handWritten))
+			_, _ = w.Write(fileContent(handWritten))
 		case "/repos/acme/tools/contents/toolchains/helm/Dockerfile?ref=helm%2Fv0.1.0":
-			_, _ = w.Write(written)
+			_, _ = w.Write(fileContent(string(written)))
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	t.Cleanup(srv.Close)
 	return &github.Client{API: srv.URL, HTTP: srv.Client()}
+}
+
+// fileContent is GitHub's contents answer for a file holding content.
+func fileContent(content string) []byte {
+	b, _ := json.Marshal(map[string]any{"type": "file", "encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(content))})
+	return b
 }
 
 func newCatalog(t *testing.T, configured ...source.Configured) *Catalog {

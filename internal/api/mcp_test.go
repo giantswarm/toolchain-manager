@@ -20,6 +20,7 @@ import (
 
 	"github.com/giantswarm/toolchain-manager/internal/binaries"
 	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
+	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/packages"
 	"github.com/giantswarm/toolchain-manager/internal/packages/alpine"
 	"github.com/giantswarm/toolchain-manager/internal/scaffold"
@@ -56,7 +57,7 @@ func newTestClient(t *testing.T, extra ...packages.Source) *client.Client {
 	svc := &Service{
 		Sources:       sources,
 		Writer:        dockerfile.Writer{Sources: sources},
-		Binaries:      binaries.Resolver{API: gh.URL, Client: gh.Client()},
+		Binaries:      binaries.Resolver{Releases: &github.Client{API: gh.URL, HTTP: gh.Client()}, Client: gh.Client()},
 		DefaultSource: alpine.Name,
 	}
 	c, err := client.NewInProcessClient(NewMCPServer(svc, "test"))

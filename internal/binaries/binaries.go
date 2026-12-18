@@ -8,13 +8,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/giantswarm/toolchain-manager/internal/github"
 )
 
 // Arches are the architectures a toolchain image is built for, Docker's
@@ -67,12 +69,20 @@ type Request struct {
 	Arches []string
 }
 
-// Resolver resolves requests through GitHub's API and plain downloads.
+// Resolver resolves requests through GitHub's releases and plain downloads.
 type Resolver struct {
-	// API is GitHub's API base URL, https://api.github.com by default.
-	API    string
-	Token  string
+	// Releases reads a GitHub release with its assets.
+	Releases ReleaseReader
+	// Token reads the release; empty reads a public repository's
+	// anonymously.
+	Token string
+	// Client downloads an asset whose checksum is not known.
 	Client *http.Client
+}
+
+// ReleaseReader reads a GitHub release by tag: *github.Client.
+type ReleaseReader interface {
+	ReleaseByTag(ctx context.Context, token, repository, tag string) (github.Release, error)
 }
 
 var (
@@ -106,13 +116,16 @@ func (r Resolver) Resolve(ctx context.Context, req Request) (Binary, error) {
 		arches = Arches
 	}
 	b := Binary{Name: req.Name, Version: req.Version, Path: req.Path, From: req.Repository}
-	var release *release
+	var release *github.Release
 	if req.Repository != "" {
-		rel, err := r.release(ctx, req.Repository, req.Version)
+		rel, err := r.Releases.ReleaseByTag(ctx, r.Token, req.Repository, req.Version)
+		if errors.Is(err, github.ErrNotFound) {
+			return Binary{}, fmt.Errorf("%s has no release %s", req.Repository, req.Version)
+		}
 		if err != nil {
 			return Binary{}, err
 		}
-		release = rel
+		release = &rel
 	} else {
 		b.From = req.URL
 	}
@@ -123,11 +136,12 @@ func (r Resolver) Resolve(ctx context.Context, req Request) (Binary, error) {
 		a := Asset{Arch: arch, SHA256: strings.ToLower(req.SHA256[arch])}
 		if release != nil {
 			name := expand(req.Asset, req.Version, arch)
-			ra, ok := release.asset(name)
-			if !ok {
+			i := slices.IndexFunc(release.Assets, func(a github.Asset) bool { return a.Name == name })
+			if i < 0 {
 				return Binary{}, fmt.Errorf("binary %s: release %s of %s has no asset %q", req.Name, req.Version, req.Repository, name)
 			}
-			a.URL = ra.URL
+			ra := release.Assets[i]
+			a.URL = ra.DownloadURL
 			if d, ok := strings.CutPrefix(ra.Digest, "sha256:"); ok && a.SHA256 == "" {
 				a.SHA256 = d
 			}
@@ -158,62 +172,11 @@ func expand(tmpl, version, arch string) string {
 	).Replace(tmpl)
 }
 
-type release struct {
-	Assets []releaseAsset `json:"assets"`
-}
-
-type releaseAsset struct {
-	Name   string `json:"name"`
-	URL    string `json:"browser_download_url"`
-	Digest string `json:"digest"`
-}
-
-func (rel *release) asset(name string) (releaseAsset, bool) {
-	for _, a := range rel.Assets {
-		if a.Name == name {
-			return a, true
-		}
-	}
-	return releaseAsset{}, false
-}
-
 func (r Resolver) client() *http.Client {
 	if r.Client != nil {
 		return r.Client
 	}
 	return http.DefaultClient
-}
-
-func (r Resolver) release(ctx context.Context, repo, tag string) (*release, error) {
-	api := r.API
-	if api == "" {
-		api = "https://api.github.com"
-	}
-	u := fmt.Sprintf("%s/repos/%s/releases/tags/%s", strings.TrimSuffix(api, "/"), repo, url.PathEscape(tag))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	if r.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+r.Token)
-	}
-	resp, err := r.client().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("%s has no release %s", repo, tag)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: %s", u, resp.Status)
-	}
-	var rel release
-	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
-		return nil, fmt.Errorf("GET %s: %w", u, err)
-	}
-	return &rel, nil
 }
 
 func (r Resolver) sha256(ctx context.Context, u string) (string, error) {

@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
 	"github.com/giantswarm/toolchain-manager/api/v1alpha1"
 	"github.com/giantswarm/toolchain-manager/internal/binaries"
 	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
@@ -49,7 +50,7 @@ func newUpdater(t *testing.T, latest string) *update.Updater {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &update.Updater{Packages: reg, Writer: dockerfile.Writer{Sources: reg}, Binaries: binaries.Resolver{API: srv.URL, Client: srv.Client()},
+	return &update.Updater{Packages: reg, Writer: dockerfile.Writer{Sources: reg}, Binaries: binaries.Resolver{Releases: &github.Client{API: srv.URL, HTTP: srv.Client()}, Client: srv.Client()},
 		GitHub: &github.Client{API: srv.URL, HTTP: srv.Client()}}
 }
 
@@ -76,9 +77,9 @@ func lintDockerfile(t *testing.T, u *update.Updater, helm, golangci string) stri
 
 // updateCatalog is acme/tools publishing lint v0.1.0 from dockerfile, its
 // team team-tools in C0123ABCDE.
-func updateCatalog(t *testing.T, latest, helm, golangci string) (*Catalog, *fakeSource) {
+func updateCatalog(t *testing.T, latest, helm, golangci string) (*Catalog, *fakeSource, *forgetest.Remote) {
 	t.Helper()
-	c, f := acmeCatalog(t)
+	c, f, remote := acmeCatalog(t, nil)
 	c.Updater = newUpdater(t, latest)
 	ctx := context.Background()
 	var src v1alpha1.ToolchainSource
@@ -91,93 +92,83 @@ func updateCatalog(t *testing.T, latest, helm, golangci string) (*Catalog, *fake
 	}
 	d := lintDockerfile(t, c.Updater, helm, golangci)
 	f.files["lint/v0.1.0:toolchains/lint/Dockerfile"] = d
-	f.files["main:toolchains/lint/Dockerfile"] = d
-	f.list = `[{"tag_name":"lint/v0.1.0","html_url":"https://github.com/acme/tools/releases/tag/lint/v0.1.0"}]`
-	return c, f
-}
-
-func called(f *fakeSource, prefix string) []string {
-	var out []string
-	for _, c := range f.calls {
-		if strings.HasPrefix(c, prefix) {
-			out = append(out, c)
-		}
+	if err := remote.Commit(ctx, acmeTools, "main", "feat(lint): add the lint toolchain", map[string][]byte{"toolchains/lint/Dockerfile": []byte(d)}); err != nil {
+		t.Fatal(err)
 	}
-	return out
+	f.list = `[{"tag_name":"lint/v0.1.0","html_url":"https://github.com/acme/tools/releases/tag/lint/v0.1.0"}]`
+	return c, f, remote
 }
 
 func TestUpdateOpensAMinorUpdateThatMergesOnceReviewedAndGreen(t *testing.T) {
-	c, f := updateCatalog(t, "v2.15.0", "3.19.0-r1", "v2.14.0")
+	c, _, remote := updateCatalog(t, "v2.15.0", "3.19.0-r1", "v2.14.0")
 
 	res, err := c.Update(as("grant"), "", "lint", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	u := res.Update
-	if u == nil || u.Pull != 7 || u.Branch != "toolchain-update/lint" || u.Major || !u.AutoMerge || u.From != "v0.1.0" || len(u.Changes) != 2 || u.Note != "" {
+	if u == nil || u.Pull != 1 || !strings.HasPrefix(u.Branch, "toolchain-update/lint_") || u.Major || !u.AutoMerge || u.From != "v0.1.0" || len(u.Changes) != 2 || u.Note != "" {
 		t.Fatalf("update = %+v (%s)", u, res.Message)
 	}
-	pr := f.pulls[0]
-	if pr["title"] != "feat(lint): update helm 3.19.0-r1 → 3.19.0-r9, golangci-lint v2.14.0 → v2.15.0" ||
-		!strings.Contains(pr["body"].(string), "| binary `golangci-lint` | v2.14.0 | v2.15.0 |") {
+	pr := remote.PullRequests()[0]
+	if pr.Title != "feat(lint): update helm 3.19.0-r1 → 3.19.0-r9, golangci-lint v2.14.0 → v2.15.0" ||
+		!strings.Contains(pr.Body, "| binary `golangci-lint` | v2.14.0 | v2.15.0 |") {
 		t.Errorf("pull request = %+v", pr)
 	}
-	committed, err := dockerfile.Read([]byte(f.files["toolchain-update/lint:toolchains/lint/Dockerfile"]))
+	committed, err := dockerfile.Read(remote.Files(acmeTools, u.Branch)["toolchains/lint/Dockerfile"])
 	if err != nil || committed.Packages[0].Version != "3.19.0-r9" || committed.Binaries[0].Version != "v2.15.0" {
 		t.Errorf("committed spec = %+v, %v", committed, err)
 	}
-	if got := called(f, "POST /graphql"); len(got) != 1 || !strings.Contains(got[0], `"id":"PR_7"`) {
-		t.Errorf("auto-merge calls = %q", got)
-	}
-	if got := called(f, "POST /pulls/7/reviews"); len(got) != 0 {
-		t.Errorf("the manager reviewed its update: %q", got)
+	if !pr.AutoMerge || len(pr.Approvals) != 0 {
+		t.Errorf("auto-merge %v, approvals %q: the update merges on its own reviews and checks", pr.AutoMerge, pr.Approvals)
 	}
 
-	if _, err := c.Update(as("grant"), "", "lint", nil); err == nil || !strings.Contains(err.Error(), "open update, https://github.com/acme/tools/pull/7") {
+	if _, err := c.Update(as("grant"), "", "lint", nil); err == nil || !strings.Contains(err.Error(), "open update, "+pr.URL) {
 		t.Errorf("a second update = %v", err)
 	}
 }
 
 func TestUpdateOfAMajorIsReviewedLikeAnyOther(t *testing.T) {
-	c, f := updateCatalog(t, "v2.15.0", "3.19.0-r9", "v1.64.8")
+	c, _, remote := updateCatalog(t, "v2.15.0", "3.19.0-r9", "v1.64.8")
 
 	res, err := c.Update(as("grant"), "acme/tools", "lint", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u := res.Update; u == nil || !u.Major || !u.AutoMerge || u.Note != "" || f.pulls[0]["title"] != "feat(lint)!: update golangci-lint v1.64.8 → v2.15.0" {
-		t.Fatalf("update = %+v, title %v (%s)", u, f.pulls[0]["title"], res.Message)
+	pr := remote.PullRequests()[0]
+	if u := res.Update; u == nil || !u.Major || !u.AutoMerge || u.Note != "" || pr.Title != "feat(lint)!: update golangci-lint v1.64.8 → v2.15.0" {
+		t.Fatalf("update = %+v, title %v (%s)", u, pr.Title, res.Message)
 	}
-	if body := f.pulls[0]["body"].(string); !strings.Contains(body, "next major version") || !strings.Contains(body, "required reviews and checks") {
-		t.Errorf("body = %s", body)
+	if !strings.Contains(pr.Body, "next major version") || !strings.Contains(pr.Body, "required reviews and checks") {
+		t.Errorf("body = %s", pr.Body)
 	}
-	if got := called(f, "POST /graphql"); len(got) != 1 || !strings.Contains(got[0], `"id":"PR_7"`) {
-		t.Errorf("auto-merge calls = %q", got)
-	}
-	if got := called(f, "POST /pulls/7/reviews"); len(got) != 0 {
-		t.Errorf("the manager reviewed its update: %q", got)
+	if !pr.AutoMerge || len(pr.Approvals) != 0 {
+		t.Errorf("auto-merge %v, approvals %q", pr.AutoMerge, pr.Approvals)
 	}
 }
 
 func TestUpdateRefusals(t *testing.T) {
-	c, _ := updateCatalog(t, "v2.15.0", "3.19.0-r9", "v2.15.0")
+	c, _, _ := updateCatalog(t, "v2.15.0", "3.19.0-r9", "v2.15.0")
 	if res, err := c.Update(as("grant"), "", "lint", nil); err != nil || res.Update != nil || !strings.Contains(res.Message, "up to date") {
 		t.Errorf("an up-to-date toolchain = %+v, %v", res, err)
 	}
 
-	c, f := updateCatalog(t, "v2.15.0", "3.19.0-r1", "v2.15.0")
+	c, f, _ := updateCatalog(t, "v2.15.0", "3.19.0-r1", "v2.15.0")
 	f.files["lint/v0.1.0:toolchains/lint/Dockerfile"] = strings.ReplaceAll(handWritten, `name="go"`, `name="lint"`)
 	if _, err := c.Update(as("grant"), "", "lint", nil); err == nil || !strings.Contains(err.Error(), "hand-written") {
 		t.Errorf("a hand-written toolchain = %v", err)
 	}
 
-	c, f = updateCatalog(t, "v2.15.0", "3.19.0-r1", "v2.15.0")
-	f.files["main:toolchains/lint/Dockerfile"] += "\n"
+	c, _, remote := updateCatalog(t, "v2.15.0", "3.19.0-r1", "v2.15.0")
+	changed := append(remote.Files(acmeTools, "main")["toolchains/lint/Dockerfile"], '\n')
+	if err := remote.Commit(t.Context(), acmeTools, "main", "fix(lint): a newline", map[string][]byte{"toolchains/lint/Dockerfile": changed}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := c.Update(as("grant"), "", "lint", nil); err == nil || !strings.Contains(err.Error(), "changed since lint v0.1.0") {
 		t.Errorf("a Dockerfile changed since its release = %v", err)
 	}
 
-	c, f = updateCatalog(t, "v2.15.0", "3.19.0-r1", "v2.15.0")
+	c, f, _ = updateCatalog(t, "v2.15.0", "3.19.0-r1", "v2.15.0")
 	f.push = false
 	if _, err := c.Update(as("grant"), "", "lint", nil); err == nil || !strings.Contains(err.Error(), "cannot push") {
 		t.Errorf("an update without push access = %v", err)
@@ -185,7 +176,7 @@ func TestUpdateRefusals(t *testing.T) {
 }
 
 func TestListAndDescribeCarryTheOutdatedMark(t *testing.T) {
-	c, _ := updateCatalog(t, "v2.15.0", "3.19.0-r1", "v2.15.0")
+	c, _, _ := updateCatalog(t, "v2.15.0", "3.19.0-r1", "v2.15.0")
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)

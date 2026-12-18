@@ -122,9 +122,9 @@ func (c *Catalog) build(ctx context.Context, token string, src source.Source, na
 		}
 	} else {
 		var prs []github.PullRequest
-		prs, err = c.GitHub.PullsFrom(ctx, token, src.Repository, Branch(name))
+		prs, err = c.GitHub.PullsOf(ctx, token, src.Repository, CreateBranchPrefix(name))
 		if err == nil && len(prs) == 0 {
-			return nil, fmt.Errorf("%s has no pull request from %s: create_toolchain opens one, or name its number as pull", src.Repository, Branch(name))
+			return nil, fmt.Errorf("%s has no pull request from %s: create_toolchain opens one, or name its number as pull", src.Repository, CreateBranchPrefix(name)+github.BranchSeparator+"*")
 		}
 		if err == nil {
 			pr = prs[0]
@@ -145,7 +145,7 @@ func (c *Catalog) build(ctx context.Context, token string, src source.Source, na
 		b.State = StateClosed
 		return b, nil
 	}
-	b.Commit = pr.Head.SHA
+	b.Commit = pr.HeadSHA
 	if err := c.jobs(ctx, token, b); err != nil {
 		return nil, err
 	}

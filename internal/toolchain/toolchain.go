@@ -31,6 +31,9 @@ type Catalog struct {
 	// GitHub reads a source's releases and Dockerfiles with the person's
 	// token.
 	GitHub *github.Client
+	// Remotes opens the person's commits and pull requests in a source:
+	// (*github.Client).Remote.
+	Remotes func(token string) (github.Remote, error)
 	// Registry tells whether a published version's image exists; nil
 	// leaves it to the source's CI jobs.
 	Registry ImageChecker

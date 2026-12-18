@@ -12,6 +12,8 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
 
+	"github.com/giantswarm/gitops-commit/forge"
+	"github.com/giantswarm/gitops-commit/provenance"
 	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
 	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/source"
@@ -27,7 +29,7 @@ import (
 
 // UpdateBranch is the branch update_toolchain opens a toolchain's update
 // from.
-func UpdateBranch(name string) string { return "toolchain-update/" + name }
+func UpdateBranchPrefix(name string) string { return "toolchain-update/" + name }
 
 func (c *Catalog) markOutdated(ctx context.Context, t *Toolchain) {
 	if c.Updates != nil {
@@ -177,7 +179,7 @@ func (c *Catalog) Update(ctx context.Context, ref, name string, only []string) (
 	if err != nil {
 		return UpdateResult{}, err
 	}
-	if err := c.GitHub.EnableAutoMerge(ctx, token, u.nodeID); err != nil {
+	if err := u.remote.EnableAutoMerge(ctx, u.pr); err != nil {
 		u.Note = fmt.Sprintf("auto-merge is not armed (%v): merge it once its required reviews and checks pass", err)
 	} else {
 		u.AutoMerge = true
@@ -187,7 +189,8 @@ func (c *Catalog) Update(ctx context.Context, ref, name string, only []string) (
 
 type openedUpdate struct {
 	Update
-	nodeID string
+	remote github.Remote
+	pr     forge.PullRequest
 }
 
 func (u *openedUpdate) message() string {
@@ -212,55 +215,43 @@ func (c *Catalog) openUpdate(ctx context.Context, token string, src source.Sourc
 	if !repo.Writable() {
 		return nil, fmt.Errorf("you cannot push to %s: an update's pull request is opened as you", src.Repository)
 	}
-	branch := UpdateBranch(t.Name)
-	_, err = c.GitHub.Branch(ctx, token, src.Repository, branch)
-	exists := err == nil
-	if err != nil && !errors.Is(err, github.ErrNotFound) {
+	target, err := github.Repo(src.Repository)
+	if err != nil {
 		return nil, err
 	}
-	if exists {
-		prs, err := c.GitHub.PullsFrom(ctx, token, src.Repository, branch)
-		if err != nil {
-			return nil, err
-		}
-		for _, pr := range prs {
-			if pr.State == "open" {
-				return nil, fmt.Errorf("toolchain %s has an open update, %s: it merges or is closed first", t.Name, pr.HTMLURL)
-			}
-		}
-	}
-	base, err := c.GitHub.Branch(ctx, token, src.Repository, repo.DefaultBranch)
+	remote, err := c.Remotes(token)
 	if err != nil {
-		return nil, fmt.Errorf("read %s's %s: %w", src.Repository, repo.DefaultBranch, err)
+		return nil, err
 	}
 	path := dockerfilePath(t.Name)
-	// The update is of the default branch's Dockerfile: one changed since
-	// the release is a change of its own, which merges first.
-	head, err := c.GitHub.File(ctx, token, src.Repository, path, repo.DefaultBranch)
+	// The update is of the default branch's Dockerfile, read at one commit
+	// the update then starts from: one changed since the release is a change
+	// of its own, which merges first.
+	base, err := remote.Head(ctx, target, repo.DefaultBranch)
 	if err != nil {
-		return nil, fmt.Errorf("read %s on %s: %w", path, repo.DefaultBranch, err)
+		return nil, fmt.Errorf("read %s's %s: %w", src.Repository, repo.DefaultBranch, github.RemoteError(err))
+	}
+	head, err := remote.ReadFile(ctx, target, base, path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s on %s: %w", path, repo.DefaultBranch, github.RemoteError(err))
 	}
 	if string(head) != string(released) {
 		return nil, fmt.Errorf("%s on %s changed since %s %s: its release comes first, then the update", path, repo.DefaultBranch, t.Name, t.Version)
 	}
-	if err := c.GitHub.SetBranch(ctx, token, src.Repository, branch, base, !exists); err != nil {
-		return nil, fmt.Errorf("branch %s: %w", branch, err)
+	pr, err := forge.OpenOne(ctx, remote, UpdateBranchPrefix(t.Name), forge.Request{Title: updateTitle(t.Name, plan), Body: updateBody(t, plan)}, []forge.Change{{
+		Location: provenance.Location{Repository: target, Branch: repo.DefaultBranch},
+		Files:    map[string][]byte{path: plan.Dockerfile},
+		BaseSHA:  base,
+	}})
+	if open, ok := errors.AsType[*forge.PullRequestConflictError](err); ok {
+		return nil, fmt.Errorf("toolchain %s has an open update, %s: it merges or is closed first", t.Name, open.Existing.URL)
 	}
-	sha, err := c.GitHub.FileSHA(ctx, token, src.Repository, path, branch)
 	if err != nil {
-		return nil, fmt.Errorf("read %s on %s: %w", path, branch, err)
+		return nil, fmt.Errorf("open the pull request: %w", github.RemoteError(err))
 	}
-	title := updateTitle(t.Name, plan)
-	if err := c.GitHub.PutFile(ctx, token, src.Repository, branch, path, title, sha, plan.Dockerfile); err != nil {
-		return nil, fmt.Errorf("commit %s: %w", path, err)
-	}
-	pr, err := c.GitHub.CreatePull(ctx, token, src.Repository, branch, repo.DefaultBranch, title, updateBody(t, plan))
-	if err != nil {
-		return nil, fmt.Errorf("open the pull request: %w", err)
-	}
-	return &openedUpdate{nodeID: pr.NodeID, Update: Update{
+	return &openedUpdate{remote: remote, pr: pr, Update: Update{
 		Toolchain: t.Name, Source: src.Name, Repository: src.Repository, From: t.Version,
-		Changes: plan.Changes, Major: plan.Major(), Pull: pr.Number, PullURL: pr.HTMLURL, Branch: branch,
+		Changes: plan.Changes, Major: plan.Major(), Pull: pr.Number, PullURL: pr.URL, Branch: pr.Head,
 	}}, nil
 }
 

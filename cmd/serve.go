@@ -128,10 +128,15 @@ func serve(ctx context.Context, o serveOptions) error {
 	if err != nil {
 		return err
 	}
+	githubHTTP, err := outbound.NewClient(outbound.Options{}, 20*time.Second)
+	if err != nil {
+		return err
+	}
+	gh := &github.Client{API: o.githubAPI, HTTP: githubHTTP}
 	svc := &api.Service{
 		Sources:       pkgSources,
 		Writer:        dockerfile.Writer{Sources: pkgSources, MountRoot: o.mountRoot},
-		Binaries:      binaries.Resolver{API: o.githubAPI, Client: downloads},
+		Binaries:      binaries.Resolver{Releases: gh, Client: downloads},
 		DefaultSource: alpine.Name,
 	}
 
@@ -149,10 +154,6 @@ func serve(ctx context.Context, o serveOptions) error {
 			return err
 		}
 		oauth.RegisterRoutes(mux)
-		githubHTTP, err := outbound.NewClient(outbound.Options{}, 20*time.Second)
-		if err != nil {
-			return err
-		}
 		grants, err := oauth.GitHubGrants(mux, server.GitHubApp{ClientID: o.appClientID, ClientSecretFile: o.appSecretFile, HTTPClient: githubHTTP})
 		if err != nil {
 			return err
@@ -164,7 +165,6 @@ func serve(ctx context.Context, o serveOptions) error {
 			}
 			mcpOptions = append(mcpOptions, mcpserver.WithToolHandlerMiddleware(api.ConnectGitHub(elicitor)))
 		}
-		gh := &github.Client{API: o.githubAPI, HTTP: githubHTTP}
 		kube, err := o.kube()
 		if err != nil {
 			return err
@@ -172,7 +172,7 @@ func serve(ctx context.Context, o serveOptions) error {
 		if svc.ToolchainSources, err = o.sources(gh, grants, kube); err != nil {
 			return err
 		}
-		svc.Toolchains = &toolchain.Catalog{Sources: svc.ToolchainSources, GitHub: gh, Registry: &registry.Client{}}
+		svc.Toolchains = &toolchain.Catalog{Sources: svc.ToolchainSources, GitHub: gh, Remotes: gh.Remote, Registry: &registry.Client{}}
 		if o.updatesInterval > 0 {
 			o.updates(ctx, svc, gh, kube)
 		}

@@ -14,41 +14,39 @@ import (
 	"testing"
 	"time"
 
+	"github.com/giantswarm/gitops-commit/forge"
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
 	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/githubgrant"
 	"github.com/giantswarm/toolchain-manager/internal/registry"
 )
 
-// fakeSource is acme/tools as GitHub answers the token "grant": main at
-// "base" with toolchain helm, the branches, files and pull requests the
-// calls make, and the CI results, tags and releases a test sets.
+// fakeSource is acme/tools as GitHub's REST API answers the token "grant"
+// for what the manager reads: the repository, files at a ref, pull requests,
+// and the CI results, tags and releases a test sets. Commits and pull
+// requests the manager opens go to a forgetest.Remote.
 type fakeSource struct {
 	mu       sync.Mutex
 	push     bool
-	branches map[string]string
-	files    map[string]string // branch:path → content
+	files    map[string]string // ref:path → content
 	pulls    []map[string]any
 	jobs     map[string]string // sha → check-runs JSON
 	statuses map[string]string // sha → statuses JSON
 	tags     string            // matching-refs JSON
 	releases map[string]string // tag → release JSON
 	list     string            // releases JSON
-	login    string            // the token's GitHub login
-	calls    []string
 }
 
 func newFakeSource(t *testing.T) (*fakeSource, *github.Client) {
 	t.Helper()
 	f := &fakeSource{
 		push:     true,
-		branches: map[string]string{"main": "base"},
 		files:    map[string]string{"main:toolchains/helm/Dockerfile": "FROM scratch"},
 		jobs:     map[string]string{},
 		statuses: map[string]string{},
 		tags:     "[]",
 		releases: map[string]string{},
 		list:     "[]",
-		login:    "alice-gh",
 	}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
@@ -62,88 +60,29 @@ func (f *fakeSource) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	path := strings.TrimPrefix(r.URL.Path, "/repos/acme/tools")
-	f.calls = append(f.calls, r.Method+" "+path)
-	var in map[string]any
-	_ = json.NewDecoder(r.Body).Decode(&in)
-	write := func(v string) { _, _ = w.Write([]byte(v)) }
-	if b, err := json.Marshal(in); err == nil && in != nil {
-		f.calls[len(f.calls)-1] += " " + string(b)
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
 	}
+	path := strings.TrimPrefix(r.URL.Path, "/repos/acme/tools")
+	write := func(v string) { _, _ = w.Write([]byte(v)) }
 	switch {
-	case r.Method == http.MethodGet && path == "/user":
-		write(fmt.Sprintf(`{"login":%q}`, f.login))
-	case r.Method == http.MethodPost && path == "/graphql":
-		write(`{"data":{"enablePullRequestAutoMerge":{"clientMutationId":null}}}`)
-	case r.Method == http.MethodGet && path == "/releases":
+	case path == "/releases":
 		write(f.list)
-	case r.Method == http.MethodGet && path == "":
+	case path == "":
 		write(fmt.Sprintf(`{"full_name":"acme/tools","default_branch":"main","permissions":{"push":%t}}`, f.push))
-	case r.Method == http.MethodGet && strings.HasPrefix(path, "/contents/"):
-		ref := r.URL.Query().Get("ref")
-		if b, ok := f.branches[ref]; ok && f.files[ref+":"+strings.TrimPrefix(path, "/contents/")] == "" {
-			ref = b // a branch made from main's commit reads main's files
-			if b == "base" {
-				ref = "main"
-			}
-		}
-		content, ok := f.files[ref+":"+strings.TrimPrefix(path, "/contents/")]
+	case strings.HasPrefix(path, "/contents/"):
+		content, ok := f.files[r.URL.Query().Get("ref")+":"+strings.TrimPrefix(path, "/contents/")]
 		if !ok {
 			http.NotFound(w, r)
 			return
 		}
-		if r.Header.Get("Accept") != "application/vnd.github.raw+json" {
-			write(fmt.Sprintf(`{"sha":%q}`, blob(content)))
-			return
-		}
-		write(content)
-	case r.Method == http.MethodPut && strings.HasPrefix(path, "/contents/"):
-		file := strings.TrimPrefix(path, "/contents/")
-		had, exists := f.files["main:"+file]
-		if f.branches[in["branch"].(string)] != "base" {
-			had, exists = f.files[in["branch"].(string)+":"+file]
-		}
-		if exists && in["sha"] != blob(had) || !exists && in["sha"] != nil {
-			w.WriteHeader(http.StatusUnprocessableEntity)
-			write(`{"message":"\"sha\" wasn't supplied."}`)
-			return
-		}
-		b, _ := base64.StdEncoding.DecodeString(in["content"].(string))
-		f.files[in["branch"].(string)+":"+strings.TrimPrefix(path, "/contents/")] = string(b)
-		w.WriteHeader(http.StatusCreated)
-		write(`{}`)
-	case r.Method == http.MethodGet && strings.HasPrefix(path, "/git/ref/heads/"):
-		sha, ok := f.branches[strings.TrimPrefix(path, "/git/ref/heads/")]
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		write(fmt.Sprintf(`{"object":{"sha":%q}}`, sha))
-	case r.Method == http.MethodPost && path == "/git/refs":
-		f.branches[strings.TrimPrefix(in["ref"].(string), "refs/heads/")] = in["sha"].(string)
-		w.WriteHeader(http.StatusCreated)
-		write(`{}`)
-	case r.Method == http.MethodPatch && strings.HasPrefix(path, "/git/refs/heads/"):
-		f.branches[strings.TrimPrefix(path, "/git/refs/heads/")] = in["sha"].(string)
-		write(`{}`)
-	case r.Method == http.MethodPost && path == "/pulls":
-		pr := map[string]any{"number": 7 + len(f.pulls), "html_url": fmt.Sprintf("https://github.com/acme/tools/pull/%d", 7+len(f.pulls)),
-			"node_id": fmt.Sprintf("PR_%d", 7+len(f.pulls)), "user": map[string]any{"login": f.login},
-			"title": in["title"], "body": in["body"], "state": "open", "head": map[string]any{"ref": in["head"], "sha": "head"}, "base": in["base"]}
-		f.pulls = append([]map[string]any{pr}, f.pulls...)
-		w.WriteHeader(http.StatusCreated)
-		b, _ := json.Marshal(pr)
+		b, _ := json.Marshal(map[string]any{"type": "file", "encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(content))})
 		_, _ = w.Write(b)
-	case r.Method == http.MethodGet && path == "/pulls":
-		var out []map[string]any
-		for _, pr := range f.pulls {
-			if "acme:"+pr["head"].(map[string]any)["ref"].(string) == r.URL.Query().Get("head") {
-				out = append(out, pr)
-			}
-		}
-		b, _ := json.Marshal(append([]map[string]any{}, out...))
+	case path == "/pulls":
+		b, _ := json.Marshal(append([]map[string]any{}, f.pulls...))
 		_, _ = w.Write(b)
-	case r.Method == http.MethodGet && strings.HasPrefix(path, "/pulls/"):
+	case strings.HasPrefix(path, "/pulls/"):
 		for _, pr := range f.pulls {
 			if fmt.Sprint(pr["number"]) == strings.TrimPrefix(path, "/pulls/") {
 				b, _ := json.Marshal(pr)
@@ -170,8 +109,17 @@ func (f *fakeSource) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// blob is a file's blob SHA as the fake answers it.
-func blob(content string) string { return fmt.Sprintf("blob-%x", len(content)) }
+// addPull adds an open pull request of acme/tools from branch, its head at
+// sha, numbered from 7.
+func (f *fakeSource) addPull(branch, sha string) map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 7 + len(f.pulls)
+	pr := map[string]any{"number": n, "html_url": fmt.Sprintf("https://github.com/acme/tools/pull/%d", n), "state": "open",
+		"head": map[string]any{"ref": branch, "sha": sha, "repo": map[string]any{"full_name": "acme/tools"}}}
+	f.pulls = append([]map[string]any{pr}, f.pulls...)
+	return pr
+}
 
 func or(s, def string) string {
 	if s == "" {
@@ -180,17 +128,32 @@ func or(s, def string) string {
 	return s
 }
 
-// acmeCatalog offers acme/tools alone.
-func acmeCatalog(t *testing.T) (*Catalog, *fakeSource) {
+var acmeTools = forge.Repository{Owner: "acme", Name: "tools"}
+
+// acmeCatalog offers acme/tools alone: its reads from f, its commits and
+// pull requests in a forgetest.Remote whose main holds mainFiles.
+func acmeCatalog(t *testing.T, mainFiles map[string]string) (*Catalog, *fakeSource, *forgetest.Remote) {
 	t.Helper()
 	c := newCatalog(t)
 	f, gh := newFakeSource(t)
 	c.GitHub = gh
-	return c, f
+	remote := forgetest.NewRemote()
+	seed := map[string][]byte{"toolchains/helm/Dockerfile": []byte("FROM scratch")}
+	for path, content := range mainFiles {
+		seed[path] = []byte(content)
+	}
+	remote.AddBranch(acmeTools, "main", seed)
+	c.Remotes = func(token string) (github.Remote, error) {
+		if token != "grant" {
+			return nil, &forge.AuthError{Op: "new client", Status: http.StatusUnauthorized}
+		}
+		return remote, nil
+	}
+	return c, f, remote
 }
 
 func TestCreateOpensAPullRequestAsThePerson(t *testing.T) {
-	c, f := acmeCatalog(t)
+	c, _, remote := acmeCatalog(t, nil)
 	golden, err := os.ReadFile("../api/testdata/golden/toolchains/golangci-lint/Dockerfile")
 	if err != nil {
 		t.Fatal(err)
@@ -201,36 +164,38 @@ func TestCreateOpensAPullRequestAsThePerson(t *testing.T) {
 		t.Fatal(err)
 	}
 	cr := res.Created
-	if cr == nil || cr.Toolchain != "golangci-lint" || cr.Pull != 7 || cr.Branch != "toolchain/golangci-lint" || !cr.Written || cr.Source != "acme-tools" {
+	if cr == nil || cr.Toolchain != "golangci-lint" || cr.Pull != 1 || !strings.HasPrefix(cr.Branch, "toolchain/golangci-lint_") || !cr.Written || cr.Source != "acme-tools" {
 		t.Fatalf("created = %+v (%s)", cr, res.Message)
 	}
-	if f.branches["toolchain/golangci-lint"] != "base" {
-		t.Errorf("branches = %v, want toolchain/golangci-lint from main's base", f.branches)
-	}
-	if got := f.files["toolchain/golangci-lint:toolchains/golangci-lint/Dockerfile"]; got != string(golden) {
+	if got := remote.Files(acmeTools, cr.Branch)["toolchains/golangci-lint/Dockerfile"]; string(got) != string(golden) {
 		t.Errorf("committed Dockerfile = %q", got)
 	}
-	pr := f.pulls[0]
-	if pr["title"] != "feat(golangci-lint): add the golangci-lint toolchain" || pr["base"] != "main" ||
-		!strings.Contains(pr["body"].(string), "`golangci-lint`: `golangci-lint --version`") {
+	pr := remote.PullRequests()[0]
+	if pr.Title != "feat(golangci-lint): add the golangci-lint toolchain" || pr.Base != "main" ||
+		!strings.Contains(pr.Body, "`golangci-lint`: `golangci-lint --version`") {
 		t.Errorf("pull request = %+v", pr)
 	}
 
-	if _, err := c.Create(as("grant"), "acme/tools", "", string(golden)); err == nil || !strings.Contains(err.Error(), "open pull request, https://github.com/acme/tools/pull/7") {
+	if _, err := c.Create(as("grant"), "acme/tools", "", string(golden)); err == nil || !strings.Contains(err.Error(), "open pull request, "+pr.URL) {
 		t.Errorf("a second create = %v, want the open pull request", err)
 	}
 
-	// The pull request closed unmerged, its branch moved on: a new create starts it over from main.
-	f.pulls[0]["state"] = "closed"
-	f.branches["toolchain/golangci-lint"] = "stale"
+	// The pull request closed unmerged: a new create opens one on a branch
+	// of its own, without the closed one's commits.
+	if err := remote.Close(t.Context(), pr.PullRequest, false); err != nil {
+		t.Fatal(err)
+	}
 	again, err := c.Create(as("grant"), "", "", string(golden))
-	if err != nil || again.Created.Pull != 8 || f.branches["toolchain/golangci-lint"] != "base" {
-		t.Errorf("create after a closed pull request = %+v, %v; branch at %s", again.Created, err, f.branches["toolchain/golangci-lint"])
+	if err != nil || again.Created.Pull != 2 || again.Created.Branch == cr.Branch {
+		t.Fatalf("create after a closed pull request = %+v, %v", again.Created, err)
+	}
+	if commits := remote.Commits(acmeTools, again.Created.Branch); len(commits) != 1 {
+		t.Errorf("the new branch carries %d commits, want its own one", len(commits))
 	}
 }
 
 func TestCreateHoldsAHandWrittenDockerfileToItsName(t *testing.T) {
-	c, f := acmeCatalog(t)
+	c, f, remote := acmeCatalog(t, nil)
 	goDockerfile := strings.ReplaceAll(handWritten, `name="go"`, `name="gotools"`)
 	helmGolden, err := os.ReadFile("../api/testdata/golden/toolchains/helm/Dockerfile")
 	if err != nil {
@@ -258,7 +223,11 @@ func TestCreateHoldsAHandWrittenDockerfileToItsName(t *testing.T) {
 			}
 		})
 	}
-	if res := f.files["toolchain/gotools:toolchains/gotools/Dockerfile"]; res == "" {
+	committed := false
+	for _, pr := range remote.PullRequests() {
+		committed = committed || remote.Files(acmeTools, pr.Head)["toolchains/gotools/Dockerfile"] != nil
+	}
+	if !committed {
 		t.Error("the hand-written gotools was not committed")
 	}
 
@@ -272,11 +241,8 @@ func TestCreateHoldsAHandWrittenDockerfileToItsName(t *testing.T) {
 }
 
 func TestBuildStatusFollowsThePullRequestToItsRelease(t *testing.T) {
-	c, f := acmeCatalog(t)
-	if _, err := c.Create(as("grant"), "", "jq", strings.ReplaceAll(handWritten, `name="go"`, `name="jq"`)); err != nil {
-		t.Fatal(err)
-	}
-	pr := f.pulls[0]
+	c, f, _ := acmeCatalog(t, nil)
+	pr := f.addPull("toolchain/jq_a1", "head")
 	step := func(want string) *Build {
 		t.Helper()
 		res, err := c.BuildStatus(as("grant"), "", "jq", 0, false)
@@ -355,10 +321,8 @@ func TestBuildStatusWaitsForTheStateToMove(t *testing.T) {
 	statusPoll, statusMaxWait = 10*time.Millisecond, time.Second
 	t.Cleanup(func() { statusPoll, statusMaxWait = poll, maxWait })
 
-	c, f := acmeCatalog(t)
-	if _, err := c.Create(as("grant"), "", "jq", strings.ReplaceAll(handWritten, `name="go"`, `name="jq"`)); err != nil {
-		t.Fatal(err)
-	}
+	c, f, _ := acmeCatalog(t, nil)
+	f.addPull("toolchain/jq_a1", "head")
 	go func() {
 		time.Sleep(50 * time.Millisecond)
 		f.mu.Lock()
@@ -378,7 +342,7 @@ func TestBuildStatusWaitsForTheStateToMove(t *testing.T) {
 }
 
 func TestBuildStatusRefuses(t *testing.T) {
-	c, _ := acmeCatalog(t)
+	c, _, _ := acmeCatalog(t, nil)
 	for name, tc := range map[string]struct {
 		name string
 		pull int
