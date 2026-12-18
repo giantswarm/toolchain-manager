@@ -3,7 +3,8 @@
 # so a value the chart marks `required` and cannot default (an external endpoint, say) is filled here.
 # These values are only used by CI; they are never installed.
 #
-# The authenticated shape with the GitHub App's OAuth client, its muster
+# The authenticated shape with the GitHub App's OAuth client (its connect flow
+# signing people in at the authorization server, grants in Valkey), its muster
 # registration, klaus-gateway, OTLP and both network policies, which the
 # defaults do not render.
 global:
@@ -21,6 +22,24 @@ oauth:
           secretKeyRef:
             name: dex-ca
             key: ca.crt
+  authorizationServer:
+    enabled: true
+    openIDProvider:
+      type: dex
+      issuer: https://dex.example.com
+      certificateAuthority:
+        secretKeyRef:
+          name: dex-ca
+          key: ca.crt
+      client:
+        id: toolchain-manager
+        secretKeyRef:
+          name: toolchain-manager-dex
+          key: client-secret
+  storage:
+    type: valkey
+    valkey:
+      address: valkey.agent-platform.svc:6379
 github:
   appInstallURL: https://github.com/apps/toolchain-manager/installations/new
   oauth:
