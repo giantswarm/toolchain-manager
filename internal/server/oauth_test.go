@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/oauthtest"
 	"github.com/giantswarm/mcp-oauth/providers"
+	"github.com/giantswarm/mcp-oauth/security"
 	"github.com/giantswarm/mcp-oauth/thirdparty"
 	"github.com/stretchr/testify/require"
 
@@ -25,7 +27,6 @@ import (
 const (
 	testResource = "https://toolchain-manager.test"
 	testAudience = "muster"
-	testKey      = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=" //nolint:gosec // G101: a test key
 )
 
 // seen is what a tool behind Protect saw of a call.
@@ -35,12 +36,20 @@ type seen struct {
 	headers     http.Header
 }
 
+// encryptionKey is a fresh OAUTH_ENCRYPTION_KEY value.
+func encryptionKey(t *testing.T) string {
+	t.Helper()
+	key, err := security.GenerateKey()
+	require.NoError(t, err)
+	return base64.StdEncoding.EncodeToString(key)
+}
+
 func newOAuth(t *testing.T, idp *oauthtest.IdP, cfg Config) *OAuth {
 	t.Helper()
 	cfg.Settings = oauthtest.Settings(t, map[string]string{
 		"OAUTH_ISSUER":                      testResource,
 		"OAUTH_ENABLE_AUTHORIZATION_SERVER": "false",
-		"OAUTH_ENCRYPTION_KEY":              testKey,
+		"OAUTH_ENCRYPTION_KEY":              encryptionKey(t),
 		"OAUTH_TRUSTED_ISSUERS": idp.TrustedIssuers(t, []string{testAudience}, map[string]any{
 			"openIDProvider": true, "acceptedTypHeaders": []string{"", "JWT"}, "allowPrivateIPJWKSHosts": []string{oauthtest.IssuerHost},
 		}),

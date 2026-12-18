@@ -16,6 +16,7 @@ import (
 
 	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/forge/forgetest"
+
 	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/githubgrant"
 	"github.com/giantswarm/toolchain-manager/internal/registry"

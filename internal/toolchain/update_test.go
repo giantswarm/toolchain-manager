@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/giantswarm/gitops-commit/forge/forgetest"
+
 	"github.com/giantswarm/toolchain-manager/api/v1alpha1"
 	"github.com/giantswarm/toolchain-manager/internal/binaries"
 	"github.com/giantswarm/toolchain-manager/internal/dockerfile"

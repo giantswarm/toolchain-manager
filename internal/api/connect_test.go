@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"testing"
 
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-oauth/providers"
+	"github.com/giantswarm/mcp-oauth/security"
 	"github.com/giantswarm/mcp-oauth/thirdparty"
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -18,7 +20,9 @@ const connectURL = "https://toolchain-manager.example/connect/github?link=sealed
 
 func newElicitor(t *testing.T) *Elicitor {
 	t.Helper()
-	t.Setenv("OAUTH_ENCRYPTION_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	key, err := security.GenerateKey()
+	require.NoError(t, err)
+	t.Setenv("OAUTH_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(key))
 	t.Setenv("OAUTH_ENCRYPTION_KEY_FILE", "")
 	sealer, err := oauthconfig.NewRequestStateSealerFromEnv()
 	require.NoError(t, err)
