@@ -1,6 +1,7 @@
 # The GitHub App's OAuth client (github.oauth.client), whose per-person grants
-# the manager holds, beside the deprecated muster grant (github.grantApp) and
-# the registration pinned to the App (muster.mcpServer.auth.authorizationServer).
+# the manager holds, beside the deprecated muster grant (github.grantApp); the
+# registration pinned to the App (muster.mcpServer.auth.authorizationServer)
+# is refused.
 #
 # Run with: helm unittest helm/toolchain-manager
 suite: github oauth client
@@ -96,39 +97,6 @@ tests:
       - template: templates/NOTES.txt
         matchRegexRaw:
           pattern: "DEPRECATED: github.oauth.client is not set"
-
-  - it: pins the registration to the App with muster.mcpServer.auth.authorizationServer, deprecated
-    set:
-      muster:
-        mcpServer:
-          auth:
-            authorizationServer:
-              issuer: https://github.com/apps/toolchain-manager
-              authorizationEndpoint: https://github.com/login/oauth/authorize
-              tokenEndpoint: https://github.com/login/oauth/access_token
-              clientCredentialsSecretRef: {name: github-app, namespace: workspace-manager, clientIdKey: client-id, clientSecretKey: client-secret}
-    asserts:
-      - template: templates/deployment.yaml
-        contains:
-          path: spec.template.spec.containers[0].args
-          content: --grant-pinned=true
-      - template: templates/mcpserver.yaml
-        equal:
-          path: spec.auth.forwardIdentity
-          value: true
-      - template: templates/mcpserver.yaml
-        equal:
-          path: spec.auth.grantScope
-          value: subject
-      - template: templates/mcpserver.yaml
-        notExists:
-          path: spec.auth.forwardToken
-      - template: templates/mcpserver.yaml
-        notExists:
-          path: spec.auth.providerApps
-      - template: templates/NOTES.txt
-        matchRegexRaw:
-          pattern: "DEPRECATED: muster.mcpServer.auth.authorizationServer pins the registration"
 
   - it: names the deprecated top-level serviceMonitor in the notes
     set:

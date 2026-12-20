@@ -56,7 +56,7 @@ MCP server that manages toolchains for coding agents, their sources, package sea
 | muster.mcpServer.requestMeta | object | `{}` |  |
 | muster.mcpServer.progress | object | `{}` |  |
 | muster.mcpServer.auth | object | `{}` | How muster authenticates to this server (`forwardToken`, `requiredAudiences`, `authorizationServer`, ...). |
-| muster.mcpServer.authorizationServer | object | `{}` | Deprecated: use `muster.mcpServer.auth.authorizationServer`, taken as it while that is unset. |
+| muster.mcpServer.authorizationServer | object | `{}` | Removed: the registration pinned to the GitHub App is refused; set `github.oauth.client`. |
 | observability.otel | object | `{"protocol":"http/protobuf"}` | OpenTelemetry export, OTLP over HTTP/protobuf by default; set `protocol: grpc` for a gRPC collector. |
 | observability.metrics | object | `{}` | The metrics endpoint and its ServiceMonitor (`serviceMonitor.enabled`, `interval`, `labels`). |
 | networkPolicy.enabled | bool | `false` | Render the NetworkPolicy. |

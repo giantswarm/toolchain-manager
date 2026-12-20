@@ -65,10 +65,15 @@ before the next release.
   name your own Secret there.
 - **Muster's grant is deprecated.** Without `github.oauth.client`, the manager
   still takes muster's grant of `github.grantApp` (`--grant-app`, the
-  MCPServer's `auth.providerApps`), and `muster.mcpServer.auth.authorizationServer`
-  (formerly `muster.mcpServer.authorizationServer`) still pins the registration to the App (`--grant-pinned`,
-  `forwardIdentity`, `grantScope: subject`). Both go in the next release; the
-  install notes name them.
+  MCPServer's `auth.providerApps`) for one more release; the install notes
+  name it.
+- **The registration pinned to the GitHub App is removed.** The chart refuses
+  `muster.mcpServer.auth.authorizationServer` and
+  `muster.mcpServer.authorizationServer`, and `--grant-pinned` is gone: a
+  GitHub token as the bearer with the ID token in `X-Muster-Id-Token` is not
+  an access token for this server (MCP 2025-11-25 authorization). agent-platform
+  stopped rendering it in giantswarm/giantswarm#39393. Remove the pin and set
+  `github.oauth.client`.
 - **Pull request branches.** `create_toolchain` and `update_toolchain` open
   each attempt on a branch of its own, `toolchain/<name>_<suffix>`, instead
   of `toolchain/<name>`, with one open pull request per toolchain. Branch

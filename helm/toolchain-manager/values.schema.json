@@ -5316,7 +5316,7 @@
                         },
                         "authorizationServer": {
                             "type": "object",
-                            "description": "Deprecated: use `muster.mcpServer.auth.authorizationServer`, taken as it while that is unset.",
+                            "description": "Removed: the registration pinned to the GitHub App is refused; set `github.oauth.client`.",
                             "additionalProperties": true
                         },
                         "autoStart": {

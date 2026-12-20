@@ -4,10 +4,7 @@ appear as x_<name>_<tool>. muster forwards the person's Dex ID token as every
 call's bearer (auth.forwardToken). Without github.oauth.client, the
 registration also names github.grantApp under auth.providerApps, so muster
 attaches its grant of the GitHub App in X-Muster-Grant-<app> (deprecated).
-Pinned to the App (auth.authorizationServer, deprecated), the bearer is the
-App token, the Dex ID token arrives in X-Muster-Id-Token (forwardIdentity) and
-the grant is filed under the person (grantScope subject). No person's token
-is the manager's.
+No person's token is the manager's.
 */}}
 {{- include "toolchain-manager.normalize" . }}
 {{- $server := include "helm-mcp-lib.musterMCPServer.values" . | fromJson }}
@@ -16,10 +13,7 @@ is the manager's.
 {{- fail "muster.mcpServer.enabled registers a server that acts for the person muster forwards: set oauth.resourceServer.trustedIssuers" }}
 {{- end }}
 {{- $auth := dict }}
-{{- if $server.auth.authorizationServer }}
-{{- $_ := set $auth "forwardIdentity" true }}
-{{- $_ := set $auth "grantScope" ($server.auth.grantScope | default "subject") }}
-{{- else if and .Values.github.grantApp (not (include "toolchain-manager.githubOAuthClient" . | fromJson).id) }}
+{{- if and .Values.github.grantApp (not (include "toolchain-manager.githubOAuthClient" . | fromJson).id) }}
 {{- $_ := set $auth "providerApps" (concat $server.auth.providerApps (list .Values.github.grantApp) | uniq) }}
 {{- end }}
 {{ include "helm-mcp-lib.musterMCPServer" (dict "ctx" . "auth" $auth) }}

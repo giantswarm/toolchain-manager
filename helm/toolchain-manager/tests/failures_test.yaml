@@ -96,3 +96,29 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: oauth.authorizationServer.openIDProvider.client.secretKeyRef.name \(or global.identity.existingSecret\) is required
+
+  - it: refuses the registration pinned to the GitHub App
+    set:
+      muster:
+        mcpServer:
+          auth:
+            authorizationServer:
+              issuer: https://github.com/apps/toolchain-manager
+              authorizationEndpoint: https://github.com/login/oauth/authorize
+              tokenEndpoint: https://github.com/login/oauth/access_token
+              clientCredentialsSecretRef: {name: github-app, namespace: workspace-manager, clientIdKey: client-id, clientSecretKey: client-secret}
+    template: templates/deployment.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: pins the registration to the GitHub App, which toolchain-manager no longer serves
+
+  - it: refuses the older muster.mcpServer.authorizationServer pin
+    set:
+      muster:
+        mcpServer:
+          authorizationServer:
+            issuer: https://github.com/apps/toolchain-manager
+    template: templates/deployment.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: pins the registration to the GitHub App, which toolchain-manager no longer serves

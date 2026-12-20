@@ -1,6 +1,5 @@
 # The deprecated keys the chart still accepts for one release: muster's grant
-# of the GitHub App (github.grantApp) with the registration pinned to the App
-# (muster.mcpServer.authorizationServer), oauth.requestStateSecret,
+# of the GitHub App (github.grantApp), oauth.requestStateSecret,
 # muster.mcpUrl and agentManagerToolsPrefix (ignored), the old networkPolicy
 # keys and the top-level serviceMonitor. These values are only used by CI;
 # they are never installed.
@@ -23,16 +22,6 @@ muster:
   agentManagerToolsPrefix: x_agent-manager_
   mcpServer:
     enabled: true
-    authorizationServer:
-      issuer: https://github.com/apps/toolchain-manager
-      expectedIssuer: https://github.com/login/oauth
-      authorizationEndpoint: https://github.com/login/oauth/authorize
-      tokenEndpoint: https://github.com/login/oauth/access_token
-      clientCredentialsSecretRef:
-        name: toolchain-manager-github-app
-        namespace: workspace-manager
-        clientIdKey: client-id
-        clientSecretKey: client-secret
 networkPolicy:
   enabled: true
   gatewayPeers:

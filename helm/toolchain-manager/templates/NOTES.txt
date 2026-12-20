@@ -20,10 +20,6 @@ DEPRECATED: github.oauth.client is not set, so the GitHub App's grant is muster'
 
 WARNING: the people's GitHub grants live in the pod's memory (oauth.storage.type is not valkey): a restart or another replica loses them, and each person connects the App again.
 {{- end }}
-{{- if and $auth $server.auth.authorizationServer }}
-
-DEPRECATED: muster.mcpServer.auth.authorizationServer pins the registration to the GitHub App. Set github.oauth.client and remove the pin.
-{{- end }}
 {{- if $deprecated }}
 
 Deprecated values, still accepted:

@@ -72,33 +72,6 @@ tests:
         matchRegexRaw:
           pattern: "muster.agentManagerToolsPrefix: ignored, remove it"
 
-  - it: pins the registration from the deprecated muster.mcpServer.authorizationServer
-    set:
-      muster:
-        mcpServer:
-          enabled: true
-          authorizationServer:
-            issuer: https://github.com/apps/toolchain-manager
-            authorizationEndpoint: https://github.com/login/oauth/authorize
-            tokenEndpoint: https://github.com/login/oauth/access_token
-            clientCredentialsSecretRef: {name: github-app, namespace: workspace-manager, clientIdKey: client-id, clientSecretKey: client-secret}
-    asserts:
-      - template: templates/mcpserver.yaml
-        equal:
-          path: spec.auth.authorizationServer.issuer
-          value: https://github.com/apps/toolchain-manager
-      - template: templates/mcpserver.yaml
-        equal:
-          path: spec.auth.grantScope
-          value: subject
-      - template: templates/deployment.yaml
-        contains:
-          path: spec.template.spec.containers[0].args
-          content: --grant-pinned=true
-      - template: templates/NOTES.txt
-        matchRegexRaw:
-          pattern: "muster.mcpServer.authorizationServer: use muster.mcpServer.auth.authorizationServer"
-
   - it: builds the ingress from the deprecated gatewayPeers and ingressNamespaces
     set:
       networkPolicy:

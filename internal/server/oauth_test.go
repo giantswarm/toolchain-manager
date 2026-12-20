@@ -151,19 +151,14 @@ func TestProtect_AdmitsTheTrustedIssuersTokenAndStripsCredentials(t *testing.T) 
 	require.Empty(t, got.headers.Get("X-Muster-Grant-other"))
 }
 
-func TestProtect_PinnedTakesTheAppTokenAndTheForwardedIDToken(t *testing.T) {
+func TestProtect_RefusesTheAppTokenAsBearer(t *testing.T) {
 	idp := oauthtest.New(t)
-	o := newOAuth(t, idp, Config{MusterPinned: true})
+	o := newOAuth(t, idp, Config{})
 
-	r := mcpCall("Bearer app-token")
-	r.Header.Set(IDTokenHeader, idp.IDToken(t, []string{testAudience}, nil))
-	rec, got := serve(t, o, r)
-	require.Equal(t, http.StatusNoContent, rec.Code)
-	require.Equal(t, "app-token", got.githubToken)
-	require.Empty(t, got.headers.Get(IDTokenHeader))
-
-	rec, _ = serve(t, o, mcpCall("Bearer app-token"))
-	require.Equal(t, http.StatusUnauthorized, rec.Code, "a pinned call without an ID token is refused")
+	r := mcpCall("Bearer ghu_app-token")
+	r.Header.Set("X-Muster-Id-Token", idp.IDToken(t, []string{testAudience}, nil))
+	rec, _ := serve(t, o, r)
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "a registration pinned to the GitHub App is no longer served")
 }
 
 func TestRegisterRoutes_ServesTheProtectedResourceMetadata(t *testing.T) {
@@ -207,17 +202,4 @@ func TestGitHubGrants_ServesTheConnectFlowAndAsksForTheGrant(t *testing.T) {
 
 	_, err = o.GitHubGrants(http.NewServeMux(), GitHubOAuthClient{ClientID: "Iv1.app", ClientSecretFile: filepath.Join(t.TempDir(), "missing")})
 	require.Error(t, err)
-}
-
-func TestBearerToken(t *testing.T) {
-	for header, want := range map[string]string{
-		"Bearer abc":   "abc",
-		"bearer abc":   "abc",
-		"BEARER  abc ": "abc",
-		"Basic abc":    "",
-		"Bearer":       "",
-		"":             "",
-	} {
-		require.Equal(t, want, bearerToken(header), header)
-	}
 }

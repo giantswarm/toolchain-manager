@@ -6,11 +6,9 @@
 // the person in at the server's own authorization server, which is otherwise
 // off.
 //
-// For one release the shapes of muster's older registrations still work:
-// with provider Apps, muster attaches the person's App token in
-// GrantHeaderPrefix+<app>; pinned to the App, the bearer is the App token and
-// the person's ID token arrives in IDTokenHeader. Either App token is taken
-// only while the server holds no grant of the person's own.
+// For one release muster's provider App still works: muster attaches the
+// person's App token in GrantHeaderPrefix+<app>, taken only while the server
+// holds no grant of the person's own.
 package server
 
 import (
@@ -35,11 +33,6 @@ import (
 // holds the person's grant itself.
 const GrantHeaderPrefix = "X-Muster-Grant-" //nolint:gosec // G101: a header name, not a credential
 
-// IDTokenHeader is where muster puts the person's ID token on a call to a
-// registration pinned to the App: deprecated, since the server holds the
-// person's grant itself.
-const IDTokenHeader = "X-Muster-Id-Token" //nolint:gosec // G101: a header name, not a credential
-
 // Config configures the resource server.
 type Config struct {
 	// Settings is mcp-oauth's configuration, read from the OAUTH_* variables.
@@ -51,10 +44,6 @@ type Config struct {
 	// MusterGrantApp is the provider App whose token muster attaches; empty
 	// reads none. Deprecated: the server holds the person's grant itself.
 	MusterGrantApp string
-	// MusterPinned: the registration is pinned to the App, so the bearer is
-	// the person's App token and their ID token arrives in IDTokenHeader.
-	// Deprecated: the server holds the person's grant itself.
-	MusterPinned bool
 }
 
 // OAuth is the MCP endpoint's resource server.
@@ -92,9 +81,9 @@ type GitHubOAuthClient struct {
 // returns the grants of muster's deprecated token alone.
 func (o *OAuth) GitHubGrants(mux *http.ServeMux, client GitHubOAuthClient) (*githubgrant.Grants, error) {
 	if client.ClientID == "" {
-		if o.cfg.MusterGrantApp != "" || o.cfg.MusterPinned {
+		if o.cfg.MusterGrantApp != "" {
 			o.log.Warn("muster's grant of the GitHub App is deprecated: set the App's OAuth client (--github-oauth-client-id) so the manager holds the people's grants",
-				slog.String("musterGrantApp", o.cfg.MusterGrantApp), slog.Bool("musterPinned", o.cfg.MusterPinned))
+				slog.String("musterGrantApp", o.cfg.MusterGrantApp))
 		}
 		return githubgrant.New(nil, nil), nil
 	}
@@ -135,18 +124,15 @@ func (o *OAuth) Shutdown(ctx context.Context) error {
 	return o.cleanup(ctx)
 }
 
-type pinnedTokenKey struct{}
-
 // Protect admits a call only with a valid bearer token, and strips the
 // credentials from the request the tools see.
 func (o *OAuth) Protect(next http.Handler) http.Handler {
-	admitted := o.runtime.Handler.ValidateToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := r.Context()
-		token, _ := ctx.Value(pinnedTokenKey{}).(string)
-		if !o.cfg.MusterPinned && o.cfg.MusterGrantApp != "" {
+	return o.runtime.Handler.ValidateToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var token string
+		if o.cfg.MusterGrantApp != "" {
 			token = strings.TrimSpace(r.Header.Get(GrantHeaderPrefix + o.cfg.MusterGrantApp))
 		}
-		r = r.Clone(githubgrant.ContextWithMusterToken(ctx, token))
+		r = r.Clone(githubgrant.ContextWithMusterToken(r.Context(), token))
 		r.Header.Del("Authorization")
 		for name := range r.Header {
 			if strings.HasPrefix(http.CanonicalHeaderKey(name), http.CanonicalHeaderKey(GrantHeaderPrefix)) {
@@ -155,28 +141,4 @@ func (o *OAuth) Protect(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	}))
-	if !o.cfg.MusterPinned {
-		return admitted
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		appToken := bearerToken(r.Header.Get("Authorization"))
-		idToken := strings.TrimSpace(r.Header.Get(IDTokenHeader))
-		r = r.Clone(context.WithValue(r.Context(), pinnedTokenKey{}, appToken))
-		r.Header.Del(IDTokenHeader)
-		r.Header.Del("Authorization")
-		if idToken != "" {
-			r.Header.Set("Authorization", "Bearer "+idToken)
-		}
-		admitted.ServeHTTP(w, r)
-	})
-}
-
-// bearerToken reads an Authorization header's token; the scheme is
-// case-insensitive (RFC 9110 section 11.1).
-func bearerToken(header string) string {
-	scheme, token, ok := strings.Cut(strings.TrimSpace(header), " ")
-	if !ok || !strings.EqualFold(scheme, "Bearer") {
-		return ""
-	}
-	return strings.TrimSpace(token)
 }

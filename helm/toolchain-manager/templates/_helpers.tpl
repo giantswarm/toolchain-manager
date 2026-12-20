@@ -14,15 +14,15 @@ template reads .Values, which the templates of one chart share.
   oauth.encryptionKey.secretKeyRef
                          the deprecated oauth.requestStateSecret's name and
                          key while unset.
-  muster.mcpServer.auth.authorizationServer
-                         the deprecated muster.mcpServer.authorizationServer
-                         while unset.
   networkPolicy.ingress  rebuilt from the deprecated gatewayPeers,
                          ingressNamespaces, metricsPeers and
                          metricsNamespaces while any is set.
   networkPolicy.egress   without port 6443 under the deprecated
                          allowKubeAPI false, and a rule per deprecated
                          egressCIDRs entry.
+A registration pinned to the GitHub App (muster.mcpServer.auth
+.authorizationServer, or the older muster.mcpServer.authorizationServer) is
+refused: the server takes the GitHub App's grant from github.oauth.client.
 The deprecated keys set are recorded for the install notes; muster.mcpUrl and
 muster.agentManagerToolsPrefix are recorded and otherwise ignored.
 Call at the top of every template:
@@ -61,13 +61,8 @@ Call at the top of every template:
 {{- if $muster.mcpUrl }}{{ $_ := set $deprecated "muster.mcpUrl" "" }}{{ end -}}
 {{- if $muster.agentManagerToolsPrefix }}{{ $_ := set $deprecated "muster.agentManagerToolsPrefix" "" }}{{ end -}}
 {{- $server := $muster.mcpServer | default dict -}}
-{{- with $server.authorizationServer -}}
-{{- $_ := set $deprecated "muster.mcpServer.authorizationServer" "muster.mcpServer.auth.authorizationServer" -}}
-{{- $serverAuth := $server.auth | default dict -}}
-{{- if not $serverAuth.authorizationServer -}}
-{{- $_ := set $serverAuth "authorizationServer" (deepCopy .) -}}
-{{- $_ := set $server "auth" $serverAuth -}}
-{{- end -}}
+{{- if or $server.authorizationServer ($server.auth | default dict).authorizationServer -}}
+{{- fail "muster.mcpServer.auth.authorizationServer pins the registration to the GitHub App, which toolchain-manager no longer serves: remove it and set github.oauth.client, whose grants the manager holds for each person" -}}
 {{- end -}}
 {{- $policy := .Values.networkPolicy | default dict -}}
 {{- if or $policy.gatewayPeers $policy.ingressNamespaces $policy.metricsPeers $policy.metricsNamespaces -}}
@@ -180,9 +175,6 @@ The server's arguments, as a YAML list. Call with the root context.
 {{- end }}
 {{- if not (include "toolchain-manager.githubOAuthClient" . | fromJson).id }}
 - --grant-app={{ .Values.github.grantApp }}
-{{- end }}
-{{- if $server.auth.authorizationServer }}
-- --grant-pinned=true
 {{- end }}
 {{- with .Values.github.appInstallURL }}
 - --github-app-install-url={{ . }}

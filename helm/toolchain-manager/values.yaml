@@ -140,10 +140,9 @@ muster:
   # The registration with muster, helm-mcp-lib's `muster.mcpServer`. muster
   # forwards the person's Dex ID token (`auth.forwardToken`) and, without
   # `github.oauth.client`, attaches its grant of the GitHub App,
-  # `github.grantApp` (deprecated), under `auth.providerApps`. Pinned to the
-  # App with `auth.authorizationServer` (deprecated), the bearer is the
-  # person's App token, the ID token arrives in `X-Muster-Id-Token` and the
-  # grant is filed under the person. Needs a trusted issuer.
+  # `github.grantApp` (deprecated), under `auth.providerApps`. Needs a
+  # trusted issuer. A registration pinned to the GitHub App
+  # (`auth.authorizationServer`) is refused: set `github.oauth.client`.
   mcpServer:
     # -- Register this server with muster.
     enabled: false  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/enabled
@@ -191,8 +190,8 @@ muster:
     # -- How muster authenticates to this server (`forwardToken`,
     # `requiredAudiences`, `authorizationServer`, ...).
     auth: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/musterMCPServer.schema.json#/properties/auth; skipProperties: true
-    # -- Deprecated: use `muster.mcpServer.auth.authorizationServer`, taken as
-    # it while that is unset.
+    # -- Removed: the registration pinned to the GitHub App is refused; set
+    # `github.oauth.client`.
     authorizationServer: {}  # @schema additionalProperties: true
 
 observability:
