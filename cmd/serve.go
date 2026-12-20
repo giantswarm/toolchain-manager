@@ -94,10 +94,10 @@ func newServeCommand() *cobra.Command {
 	c.Flags().StringVar(&o.sourcesFile, "sources-file", "", "YAML file of the sources the installation's configuration names: {sources: [{repository, registry, slackChannel}]}")
 	c.Flags().StringSliceVar(&o.ownerGroups, "owner-groups", nil, "Dex groups of the installation's owners, who approve a new source")
 	c.Flags().StringSliceVar(&o.ownerEmails, "owner-emails", nil, "verified emails of the installation's owners, who approve a new source")
-	c.Flags().StringVar(&o.grantApp, "grant-app", "github", "Deprecated: the manager holds the people's grants (--github-app-client-id). Provider App muster keeps the person's grant of the toolchain-manager's GitHub App as, attached in "+server.GrantHeaderPrefix+"<app> and taken while the manager holds no grant of the person's own")
-	c.Flags().BoolVar(&o.grantPinned, "grant-pinned", false, "Deprecated: the manager holds the people's grants (--github-app-client-id). The MCPServer is pinned to the toolchain-manager's GitHub App: the bearer is the person's App token and the ID token arrives in "+server.IDTokenHeader)
-	c.Flags().StringVar(&o.appClientID, "github-app-client-id", os.Getenv("TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_ID"), "OAuth client ID of the toolchain-manager's GitHub App, whose grants the manager holds for each person and asks for at <OAUTH_ISSUER>/connect/github (TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_ID); empty takes muster's grant (deprecated)")
-	c.Flags().StringVar(&o.appSecretFile, "github-app-client-secret-file", os.Getenv("TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_SECRET_FILE"), "file holding the GitHub App's OAuth client secret (TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_SECRET_FILE)")
+	c.Flags().StringVar(&o.grantApp, "grant-app", "github", "Deprecated: the manager holds the people's grants (--github-oauth-client-id). Provider App muster keeps the person's grant of the toolchain-manager's GitHub App as, attached in "+server.GrantHeaderPrefix+"<app> and taken while the manager holds no grant of the person's own")
+	c.Flags().BoolVar(&o.grantPinned, "grant-pinned", false, "Deprecated: the manager holds the people's grants (--github-oauth-client-id). The MCPServer is pinned to the toolchain-manager's GitHub App: the bearer is the person's App token and the ID token arrives in "+server.IDTokenHeader)
+	c.Flags().StringVar(&o.appClientID, "github-oauth-client-id", os.Getenv("TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_ID"), "OAuth client ID of the toolchain-manager's GitHub App, whose grants the manager holds for each person and asks for at <OAUTH_ISSUER>/connect/github (TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_ID); empty takes muster's grant (deprecated)")
+	c.Flags().StringVar(&o.appSecretFile, "github-oauth-client-secret-file", os.Getenv("TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_SECRET_FILE"), "file holding the GitHub App's OAuth client secret (TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_SECRET_FILE)")
 	c.Flags().StringVar(&o.appInstallURL, "github-app-install-url", "", "where a repository's owner installs the toolchain-manager's GitHub App, https://github.com/apps/<slug>/installations/new")
 	c.Flags().DurationVar(&o.updatesInterval, "updates-interval", 6*time.Hour, "how often the background job checks the pins of the toolchains the manager wrote; 0 serves no updates")
 	c.Flags().StringVar(&o.updatesConfigMap, "updates-configmap", "toolchain-manager-updates", "ConfigMap in --namespace the background job keeps the toolchains' pin state in")
@@ -158,7 +158,7 @@ func serve(ctx context.Context, o serveOptions) error {
 			return err
 		}
 		oauth.RegisterRoutes(mux)
-		grants, err := oauth.GitHubGrants(mux, server.GitHubApp{ClientID: o.appClientID, ClientSecretFile: o.appSecretFile, HTTPClient: githubHTTP})
+		grants, err := oauth.GitHubGrants(mux, server.GitHubOAuthClient{ClientID: o.appClientID, ClientSecretFile: o.appSecretFile, HTTPClient: githubHTTP})
 		if err != nil {
 			return err
 		}

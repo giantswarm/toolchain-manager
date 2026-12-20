@@ -44,7 +44,7 @@ func newGrants(t *testing.T) *thirdparty.Grants {
 	}
 	grants, err := thirdparty.NewGrants(thirdparty.GrantsConfig{
 		Store: store.ThirdPartyGrantStore(), KeyRing: ring,
-		ClientRegistrations: []thirdparty.ClientRegistration{{Name: githubgrant.Registration, Provider: provider}},
+		ClientRegistrations: []thirdparty.ClientRegistration{{Name: githubgrant.ClientRegistration, Provider: provider}},
 		ConnectURL:          func(thirdparty.GrantKey) (string, error) { return connectURL, nil },
 	})
 	require.NoError(t, err)
@@ -69,13 +69,13 @@ func TestToken_AsksForTheGrantThenUsesIt(t *testing.T) {
 	_, err := g.Token(as(jane))
 	requireConnect(t, err)
 
-	key := thirdparty.GrantKey{Owner: providers.SubjectIdentifier{Issuer: jane.Issuer, Subject: jane.ID}, Client: githubgrant.Registration}
+	key := thirdparty.GrantKey{Owner: providers.SubjectIdentifier{Issuer: jane.Issuer, Subject: jane.ID}, Client: githubgrant.ClientRegistration}
 	require.NoError(t, grants.ExchangeCode(t.Context(), key, "code", oauth2.GenerateVerifier()))
 	token, err := g.Token(as(jane))
 	require.NoError(t, err)
 	require.Equal(t, "own-token", token)
 
-	requireConnect(t, g.Rejected(as(jane), token))
+	requireConnect(t, g.TokenRejected(as(jane), token))
 	_, err = g.Token(as(jane))
 	requireConnect(t, err)
 }
@@ -90,7 +90,7 @@ func TestToken_TakesMustersTokenUntilTheConnectURLWasAccepted(t *testing.T) {
 
 	_, err = g.Token(githubgrant.ContextWithConnectAccepted(ctx))
 	requireConnect(t, err)
-	requireConnect(t, g.Rejected(ctx, "muster-token"))
+	requireConnect(t, g.TokenRejected(ctx, "muster-token"))
 }
 
 func TestToken_WithoutOwnGrantsTakesOnlyMustersToken(t *testing.T) {
@@ -102,7 +102,7 @@ func TestToken_WithoutOwnGrantsTakesOnlyMustersToken(t *testing.T) {
 
 	_, err = g.Token(as(jane))
 	require.ErrorIs(t, err, githubgrant.ErrNotGranted)
-	require.ErrorIs(t, g.Rejected(as(jane), "muster-token"), githubgrant.ErrNotGranted)
+	require.ErrorIs(t, g.TokenRejected(as(jane), "muster-token"), githubgrant.ErrNotGranted)
 }
 
 func TestToken_RefusesAnAgentAndAnUnverifiedCaller(t *testing.T) {

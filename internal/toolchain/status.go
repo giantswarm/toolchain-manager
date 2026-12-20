@@ -103,7 +103,7 @@ func (c *Catalog) BuildStatus(ctx context.Context, ref, name string, pull int, w
 		}
 	}
 	if errors.Is(err, github.ErrRefused) {
-		return StatusResult{}, c.Sources.Credentials.Rejected(ctx, token)
+		return StatusResult{}, c.Sources.Credentials.TokenRejected(ctx, token)
 	}
 	if err != nil {
 		return StatusResult{}, err

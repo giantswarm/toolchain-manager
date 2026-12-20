@@ -178,7 +178,7 @@ func (c *Catalog) published(ctx context.Context, ref string, names ...string) (c
 	}
 	read, err := c.readPublished(ctx, token, ref, names...)
 	if errors.Is(err, github.ErrRefused) {
-		return catalogRead{}, c.Sources.Credentials.Rejected(ctx, token)
+		return catalogRead{}, c.Sources.Credentials.TokenRejected(ctx, token)
 	}
 	return read, err
 }
@@ -266,7 +266,7 @@ func (c *Catalog) Describe(ctx context.Context, name, ref, version string) (Desc
 	path := dockerfilePath(t.Name)
 	content, err := c.GitHub.File(ctx, token, t.Repository, path, tag)
 	if errors.Is(err, github.ErrRefused) {
-		return DescribeResult{}, c.Sources.Credentials.Rejected(ctx, token)
+		return DescribeResult{}, c.Sources.Credentials.TokenRejected(ctx, token)
 	}
 	if err != nil {
 		return DescribeResult{}, fmt.Errorf("read %s at %s in %s: %w", path, tag, t.Repository, err)

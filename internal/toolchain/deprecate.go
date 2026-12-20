@@ -157,7 +157,7 @@ func (c *Catalog) mayDeprecate(ctx context.Context, user *providers.UserInfo, re
 	repo, err := c.GitHub.Repository(ctx, token, repository)
 	switch {
 	case errors.Is(err, github.ErrRefused):
-		return c.Sources.Credentials.Rejected(ctx, token)
+		return c.Sources.Credentials.TokenRejected(ctx, token)
 	case errors.Is(err, github.ErrNotFound):
 		return fmt.Errorf("the toolchain-manager's GitHub App does not reach %s with your sign-in: it is not installed there, or you have no access", repository)
 	case err != nil:

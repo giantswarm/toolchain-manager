@@ -140,9 +140,9 @@ type Credentials interface {
 	// Token returns the caller's token, or an error the tool returns as is,
 	// such as *thirdparty.AuthorizationRequiredError with the connect URL.
 	Token(ctx context.Context) (string, error)
-	// Rejected answers GitHub refusing token: an error the tool returns as
+	// TokenRejected answers GitHub refusing token: an error the tool returns as
 	// is, which asks the person to authorize the App again.
-	Rejected(ctx context.Context, token string) error
+	TokenRejected(ctx context.Context, token string) error
 }
 
 // List returns every source, the configured ones first, each group sorted by
@@ -255,7 +255,7 @@ func (m *Manager) Add(ctx context.Context, in AddInput) (AddResult, error) {
 	r, err := m.GitHub.Repository(ctx, token, repo)
 	switch {
 	case errors.Is(err, github.ErrRefused):
-		return AddResult{}, m.Credentials.Rejected(ctx, token)
+		return AddResult{}, m.Credentials.TokenRejected(ctx, token)
 	case errors.Is(err, github.ErrNotFound):
 		return AddResult{
 			Status:     StatusInstallRequired,

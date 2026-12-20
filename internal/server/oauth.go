@@ -74,43 +74,43 @@ func NewOAuth(cfg Config, log *slog.Logger) (*OAuth, error) {
 	if err != nil {
 		return nil, fmt.Errorf("OAuth resource server: %w", err)
 	}
-	if cfg.MusterGrantApp != "" || cfg.MusterPinned {
-		log.Warn("muster's grant of the GitHub App is deprecated: configure the App's OAuth client so the manager holds the people's grants",
-			slog.String("musterGrantApp", cfg.MusterGrantApp), slog.Bool("musterPinned", cfg.MusterPinned))
-	}
 	return &OAuth{runtime: runtime, cleanup: cleanup, cfg: cfg, log: log}, nil
 }
 
-// GitHubApp is the OAuth client of the toolchain-manager's GitHub App.
-type GitHubApp struct {
+// GitHubOAuthClient is the OAuth client of the toolchain-manager's GitHub App.
+type GitHubOAuthClient struct {
 	ClientID         string
 	ClientSecretFile string
 	// HTTPClient calls GitHub's token endpoint; nil is the provider's own.
 	HTTPClient *http.Client
 }
 
-// GitHubGrants serves the connect flow of app on mux, below the server's
+// GitHubGrants serves the connect flow of client on mux, below the server's
 // issuer, and returns the people's grants of it. The connect flow signs the
 // person in at the server's own authorization server, so the settings need it
 // on. Without a client ID it
 // returns the grants of muster's deprecated token alone.
-func (o *OAuth) GitHubGrants(mux *http.ServeMux, app GitHubApp) (*githubgrant.Grants, error) {
-	if app.ClientID == "" {
+func (o *OAuth) GitHubGrants(mux *http.ServeMux, client GitHubOAuthClient) (*githubgrant.Grants, error) {
+	if client.ClientID == "" {
+		if o.cfg.MusterGrantApp != "" || o.cfg.MusterPinned {
+			o.log.Warn("muster's grant of the GitHub App is deprecated: set the App's OAuth client (--github-oauth-client-id) so the manager holds the people's grants",
+				slog.String("musterGrantApp", o.cfg.MusterGrantApp), slog.Bool("musterPinned", o.cfg.MusterPinned))
+		}
 		return githubgrant.New(nil, nil), nil
 	}
-	secret, err := os.ReadFile(app.ClientSecretFile)
+	secret, err := os.ReadFile(client.ClientSecretFile)
 	if err != nil || strings.TrimSpace(string(secret)) == "" {
 		return nil, errors.New("the GitHub App's client secret file is unreadable or empty")
 	}
 	grants, err := o.runtime.RegisterThirdPartyGrants(mux, oauthconfig.ThirdPartyGrantsSettings{
 		ResourceName: "toolchain-manager",
 		Clients: []oauthconfig.ThirdPartyClient{{
-			Name:        githubgrant.Registration,
+			Name:        githubgrant.ClientRegistration,
 			DisplayName: "GitHub",
 			NewProvider: func(redirectURL string) (providers.Provider, error) {
 				return github.NewProvider(&github.Config{
-					ClientID: app.ClientID, ClientSecret: strings.TrimSpace(string(secret)),
-					RedirectURL: redirectURL, HTTPClient: app.HTTPClient,
+					ClientID: client.ClientID, ClientSecret: strings.TrimSpace(string(secret)),
+					RedirectURL: redirectURL, HTTPClient: client.HTTPClient,
 				})
 			},
 		}},
@@ -121,9 +121,10 @@ func (o *OAuth) GitHubGrants(mux *http.ServeMux, app GitHubApp) (*githubgrant.Gr
 	return githubgrant.New(grants, o.runtime.Server), nil
 }
 
-// RegisterRoutes serves the protected resource metadata on mux.
+// RegisterRoutes serves on mux the protected resource metadata of the paths
+// the settings protect, the MCP endpoint among them.
 func (o *OAuth) RegisterRoutes(mux *http.ServeMux) {
-	o.runtime.Handler.RegisterOAuthRoutes(mux, handler.OAuthRoutesOptions{MCPPath: o.cfg.MCPPath, IncludeMetadata: true})
+	o.runtime.Handler.RegisterOAuthRoutes(mux, handler.OAuthRoutesOptions{IncludeMetadata: true})
 }
 
 // Shutdown releases mcp-oauth's storage.

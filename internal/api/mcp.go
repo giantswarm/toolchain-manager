@@ -5,9 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 
-	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
-
 	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
+	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpotel "github.com/mark3labs/mcp-go/otel"
 	mcpserver "github.com/mark3labs/mcp-go/server"

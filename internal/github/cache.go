@@ -2,6 +2,7 @@ package github
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
 	"sync"
@@ -10,8 +11,6 @@ import (
 	"github.com/bartventer/httpcache/store"
 	"github.com/bartventer/httpcache/store/driver"
 	"k8s.io/utils/lru"
-
-	"net/http"
 )
 
 // cacheScheme names the bounded in-memory store of the RFC 9111 cache, in

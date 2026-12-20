@@ -152,7 +152,7 @@ func (c *Catalog) Update(ctx context.Context, ref, name string, only []string) (
 	path := dockerfilePath(t.Name)
 	current, err := c.GitHub.File(ctx, token, t.Repository, path, tag)
 	if errors.Is(err, github.ErrRefused) {
-		return UpdateResult{}, c.Sources.Credentials.Rejected(ctx, token)
+		return UpdateResult{}, c.Sources.Credentials.TokenRejected(ctx, token)
 	}
 	if err != nil {
 		return UpdateResult{}, fmt.Errorf("read %s at %s in %s: %w", path, tag, t.Repository, err)

@@ -86,9 +86,11 @@ crds:
 # here (`enabled`, `interval`, `labels`) replaces the one there.
 serviceMonitor: {}  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/360b96540cac927b2ead5d53fb527e79d992c44d/helm/helm-mcp-lib/schemas/metrics.schema.json#/properties/serviceMonitor; skipProperties: true
 
-# OAuth 2.1 (mcp-oauth) as a resource server only, in helm-mcp-lib's `oauth`
-# layout: muster forwards the person's Dex ID token as every call's bearer,
-# accepted from `resourceServer.trustedIssuers`. With a trusted issuer, every
+# OAuth 2.1 (mcp-oauth) in helm-mcp-lib's `oauth` layout: a resource server
+# that accepts the bearers of `resourceServer.trustedIssuers` (muster
+# forwards the person's Dex ID token), and, with `github.oauth.client`, its
+# own authorization server, where the GitHub connect flow signs the person
+# in. With a trusted issuer, every
 # call needs a valid token and the source tools are served; without one, or
 # with `enabled: false`, only the package and Dockerfile tools are served, to
 # anyone who reaches the Service.

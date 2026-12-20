@@ -21,8 +21,9 @@ const labelName = labelPrefix + "name"
 
 var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
-// Branch is the branch create_toolchain opens a toolchain's pull request
-// from, which toolchain_build_status follows.
+// CreateBranchPrefix names the branches create_toolchain opens a toolchain's
+// pull requests from, <prefix>_<suffix> per attempt, which
+// toolchain_build_status follows.
 func CreateBranchPrefix(name string) string { return "toolchain/" + name }
 
 // Created is create_toolchain's pull request.
@@ -46,7 +47,7 @@ type CreateResult struct {
 
 // Create opens a pull request, as the person, that adds the toolchain
 // the Dockerfile content declares to the offered source ref names: its Dockerfile at
-// toolchains/<name>/Dockerfile on the branch toolchain/<name>. A Dockerfile
+// toolchains/<name>/Dockerfile on a branch of CreateBranchPrefix(name). A Dockerfile
 // the manager wrote names its toolchain; a hand-written one is held to
 // name by its io.giantswarm.toolchain.name label. A toolchain the source
 // already has, or one with an open pull request, is refused.
@@ -82,7 +83,7 @@ func (c *Catalog) Create(ctx context.Context, ref, name, content string) (Create
 	}
 	created, err := c.open(ctx, token, src, name, content)
 	if errors.Is(err, github.ErrRefused) {
-		return CreateResult{}, c.Sources.Credentials.Rejected(ctx, token)
+		return CreateResult{}, c.Sources.Credentials.TokenRejected(ctx, token)
 	}
 	if err != nil {
 		return CreateResult{}, err

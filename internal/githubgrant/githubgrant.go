@@ -14,10 +14,10 @@ import (
 	"github.com/giantswarm/mcp-oauth/thirdparty"
 )
 
-// Registration is the client registration name of the App's grants: the
+// ClientRegistration is the client registration name of the App's grants: the
 // Client of their keys and the path segment of the connect URL,
 // <issuer>/connect/github.
-const Registration = "github"
+const ClientRegistration = "github"
 
 // ErrNotGranted is the answer when the person has no grant the server can
 // ask for: the server holds no grants of its own and muster attached no
@@ -73,10 +73,10 @@ func (g *Grants) Token(ctx context.Context) (string, error) {
 	return "", err
 }
 
-// Rejected answers GitHub refusing token with 401 (RFC 6750 section 3.1
+// TokenRejected answers GitHub refusing token with 401 (RFC 6750 section 3.1
 // invalid_token): the grant that held it is deleted and the caller is asked
 // to authorize the App again.
-func (g *Grants) Rejected(ctx context.Context, token string) error {
+func (g *Grants) TokenRejected(ctx context.Context, token string) error {
 	key, err := g.key(ctx)
 	if err != nil {
 		return err
@@ -102,7 +102,7 @@ func (g *Grants) key(ctx context.Context) (thirdparty.GrantKey, error) {
 	if err != nil {
 		return thirdparty.GrantKey{}, errors.New("no verified issuer and subject for your GitHub authorization")
 	}
-	return thirdparty.GrantKey{Owner: owner, Client: Registration}, nil
+	return thirdparty.GrantKey{Owner: owner, Client: ClientRegistration}, nil
 }
 
 type (
