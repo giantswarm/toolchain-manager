@@ -1,0 +1,166 @@
+# The deprecated keys the chart still accepts for one release: each mapped
+# onto helm-mcp-lib's key, or ignored, and named in the install notes.
+#
+# Run with: helm unittest helm/toolchain-manager
+suite: deprecated values
+templates:
+  - templates/deployment.yaml
+  - templates/mcpserver.yaml
+  - templates/networkpolicy.yaml
+  - templates/sources-configmap.yaml
+  - templates/NOTES.txt
+release:
+  name: toolchain-manager
+  namespace: agent-platform
+set:
+  global: {domain: example.com}
+  oauth:
+    resourceServer:
+      trustedIssuers:
+        - {issuer: https://dex.example.com, jwksURI: https://dex.example.com/keys, audiences: [muster], openIDProvider: true}
+tests:
+  - it: reads the encryption key from the deprecated oauth.requestStateSecret
+    set:
+      oauth:
+        requestStateSecret: {name: request-state, key: key}
+    asserts:
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.volumes[0].projected.sources
+          content:
+            secret:
+              name: request-state
+              items: [{key: key, path: encryption-key}]
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "oauth.requestStateSecret: use oauth.encryptionKey.secretKeyRef"
+
+  - it: prefers oauth.encryptionKey over the deprecated oauth.requestStateSecret
+    set:
+      oauth:
+        encryptionKey:
+          secretKeyRef: {name: own-key, key: encryption-key}
+        requestStateSecret: {name: request-state}
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes[0].projected.sources
+          content:
+            secret:
+              name: own-key
+              items: [{key: encryption-key, path: encryption-key}]
+
+  - it: accepts and ignores muster.mcpUrl and muster.agentManagerToolsPrefix
+    set:
+      muster:
+        mcpUrl: http://muster.agent-platform.svc.cluster.local:8090/mcp
+        agentManagerToolsPrefix: x_agent-manager_
+        mcpServer: {enabled: true}
+    asserts:
+      - template: templates/deployment.yaml
+        notContains:
+          path: spec.template.spec.containers[0].args
+          content: --muster-mcp-url=http://muster.agent-platform.svc.cluster.local:8090/mcp
+      - template: templates/mcpserver.yaml
+        equal:
+          path: spec.auth.forwardToken
+          value: true
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "muster.mcpUrl: ignored, remove it"
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "muster.agentManagerToolsPrefix: ignored, remove it"
+
+  - it: builds the ingress from the deprecated gatewayPeers and ingressNamespaces
+    set:
+      networkPolicy:
+        enabled: true
+        gatewayPeers:
+          - podSelector: {matchLabels: {app.kubernetes.io/name: gateway}}
+        ingressNamespaces: [portal]
+    asserts:
+      - template: templates/networkpolicy.yaml
+        equal:
+          path: spec.ingress[0]
+          value:
+            from:
+              - podSelector: {matchLabels: {app.kubernetes.io/name: gateway}}
+              - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: portal}}
+            ports: [{port: http, protocol: TCP}]
+      - template: templates/networkpolicy.yaml
+        equal:
+          path: spec.ingress[1].from[0].podSelector.matchLabels["app.kubernetes.io/instance"]
+          value: alloy-metrics
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "networkPolicy.gatewayPeers: use networkPolicy.ingress"
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "networkPolicy.ingressNamespaces: use networkPolicy.ingress"
+
+  - it: builds the ingress from the deprecated metricsPeers and metricsNamespaces
+    set:
+      networkPolicy:
+        enabled: true
+        metricsPeers:
+          - podSelector: {matchLabels: {app: prometheus}}
+        metricsNamespaces: [monitoring]
+    asserts:
+      - template: templates/networkpolicy.yaml
+        equal:
+          path: spec.ingress[1]
+          value:
+            from:
+              - podSelector: {matchLabels: {app: prometheus}}
+              - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+            ports: [{port: metrics, protocol: TCP}]
+      - template: templates/networkpolicy.yaml
+        equal:
+          path: spec.ingress[0].from[0].podSelector.matchLabels["app.kubernetes.io/name"]
+          value: muster
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "networkPolicy.metricsPeers: use networkPolicy.ingress"
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "networkPolicy.metricsNamespaces: use networkPolicy.ingress"
+
+  - it: drops the Kubernetes API's port with the deprecated allowKubeAPI false
+    set:
+      networkPolicy: {enabled: true, allowKubeAPI: false}
+    asserts:
+      - template: templates/networkpolicy.yaml
+        contains:
+          path: spec.egress
+          content:
+            to: [{ipBlock: {cidr: 0.0.0.0/0}}]
+            ports: [{port: 443, protocol: TCP}]
+      - template: templates/networkpolicy.yaml
+        notContains:
+          path: spec.egress
+          content:
+            to: [{ipBlock: {cidr: 0.0.0.0/0}}]
+            ports: [{port: 443, protocol: TCP}, {port: 6443, protocol: TCP}]
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "networkPolicy.allowKubeAPI: use networkPolicy.egress"
+
+  - it: adds a rule per deprecated egressCIDRs entry
+    set:
+      networkPolicy: {enabled: true, egressCIDRs: [10.0.0.0/16]}
+    asserts:
+      - template: templates/networkpolicy.yaml
+        contains:
+          path: spec.egress
+          content:
+            to: [{ipBlock: {cidr: 10.0.0.0/16}}]
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "networkPolicy.egressCIDRs: use networkPolicy.egress"
+
+  - it: names no deprecated value by default
+    template: templates/NOTES.txt
+    asserts:
+      - notMatchRegexRaw:
+          pattern: Deprecated values

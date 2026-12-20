@@ -1,0 +1,174 @@
+package toolchain
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/giantswarm/gitops-commit/forge"
+	"github.com/giantswarm/gitops-commit/provenance"
+
+	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
+	"github.com/giantswarm/toolchain-manager/internal/github"
+	"github.com/giantswarm/toolchain-manager/internal/source"
+)
+
+// labelName is the toolchain's name label, which the contract check holds
+// to its directory.
+const labelName = labelPrefix + "name"
+
+var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// CreateBranchPrefix names the branches create_toolchain opens a toolchain's
+// pull requests from, <prefix>_<suffix> per attempt, which
+// toolchain_build_status follows.
+func CreateBranchPrefix(name string) string { return "toolchain/" + name }
+
+// Created is create_toolchain's pull request.
+type Created struct {
+	Toolchain  string `json:"toolchain"`
+	Source     string `json:"source"`
+	Repository string `json:"repository"`
+	Pull       int    `json:"pull"`
+	PullURL    string `json:"pullURL"`
+	Branch     string `json:"branch"`
+	Path       string `json:"path"`
+	// Written: the manager wrote the Dockerfile; else it is hand-written.
+	Written bool `json:"written"`
+}
+
+// CreateResult is create_toolchain's answer.
+type CreateResult struct {
+	Created *Created `json:"created,omitempty"`
+	Answer
+}
+
+// Create opens a pull request, as the person, that adds the toolchain
+// the Dockerfile content declares to the offered source ref names: its Dockerfile at
+// toolchains/<name>/Dockerfile on a branch of CreateBranchPrefix(name). A Dockerfile
+// the manager wrote names its toolchain; a hand-written one is held to
+// name by its io.giantswarm.toolchain.name label. A toolchain the source
+// already has, or one with an open pull request, is refused.
+func (c *Catalog) Create(ctx context.Context, ref, name, content string) (CreateResult, error) {
+	name = strings.TrimSpace(name)
+	written := true
+	spec, err := dockerfile.Read([]byte(content))
+	switch {
+	case errors.Is(err, dockerfile.ErrHandWritten) && name == "":
+		return CreateResult{}, errors.New("name the toolchain: a hand-written Dockerfile does not name it")
+	case errors.Is(err, dockerfile.ErrHandWritten):
+		written = false
+	case err != nil:
+		return CreateResult{}, err
+	case name == "":
+		name = spec.Name
+	case name != spec.Name:
+		return CreateResult{}, fmt.Errorf("the Dockerfile is toolchain %s, not %s", spec.Name, name)
+	}
+	if !namePattern.MatchString(name) {
+		return CreateResult{}, fmt.Errorf("toolchain name %q: want [a-z0-9-], the directory toolchains/<name>", name)
+	}
+	if declared := finalLabels(content)[labelName]; declared != name {
+		return CreateResult{}, fmt.Errorf("the Dockerfile's final stage labels %s %q, want %q: the contract check holds it to the toolchain's directory", labelName, declared, name)
+	}
+	src, err := c.one(ctx, ref)
+	if err != nil {
+		return CreateResult{}, err
+	}
+	token, err := c.Sources.Credentials.Token(ctx)
+	if err != nil {
+		return CreateResult{}, err
+	}
+	created, err := c.open(ctx, token, src, name, content)
+	if errors.Is(err, github.ErrRefused) {
+		return CreateResult{}, c.Sources.Credentials.TokenRejected(ctx, token)
+	}
+	if err != nil {
+		return CreateResult{}, err
+	}
+	created.Written = written
+	return CreateResult{Created: created, Answer: Answer{Message: fmt.Sprintf(
+		"opened %s for toolchain %s in %s: its CI checks the contract, and its merge publishes %s/%s; toolchain_build_status follows it",
+		created.PullURL, name, src.Repository, src.Registry, name)}}, nil
+}
+
+func (c *Catalog) open(ctx context.Context, token string, src source.Source, name, content string) (*Created, error) {
+	repo, err := c.GitHub.Repository(ctx, token, src.Repository)
+	if errors.Is(err, github.ErrNotFound) {
+		return nil, fmt.Errorf("the toolchain-manager's GitHub App does not reach %s with your sign-in: it is not installed there, or you have no access", src.Repository)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !repo.Writable() {
+		return nil, fmt.Errorf("you cannot push to %s: a toolchain's pull request is opened as you", src.Repository)
+	}
+	target, err := github.Repo(src.Repository)
+	if err != nil {
+		return nil, err
+	}
+	remote, err := c.Remotes(token)
+	if err != nil {
+		return nil, err
+	}
+	path := dockerfilePath(name)
+	title := fmt.Sprintf("feat(%s): add the %s toolchain", name, name)
+	// Each attempt gets a branch of its own, so a closed pull request's
+	// commits never come back; a toolchain has one open pull request at a
+	// time, and a Dockerfile already on the base is refused before any write.
+	pr, err := forge.OpenOne(ctx, remote, CreateBranchPrefix(name), forge.Request{Title: title, Body: pullBody(name, src, content)}, []forge.Change{{
+		Location: provenance.Location{Repository: target, Branch: repo.DefaultBranch},
+		Files:    map[string][]byte{path: []byte(content)},
+		Added:    []string{path},
+	}})
+	if open, ok := errors.AsType[*forge.PullRequestConflictError](err); ok {
+		return nil, fmt.Errorf("toolchain %s has an open pull request, %s: toolchain_build_status follows it", name, open.Existing.URL)
+	}
+	if errors.Is(err, forge.ErrFileExists) {
+		return nil, fmt.Errorf("%s already has toolchain %s (%s on %s): describe_toolchain shows it", src.Repository, name, path, repo.DefaultBranch)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open the pull request: %w", github.RemoteError(err))
+	}
+	return &Created{
+		Toolchain: name, Source: src.Name, Repository: src.Repository,
+		Pull: pr.Number, PullURL: pr.URL, Branch: pr.Head, Path: path,
+	}, nil
+}
+
+// pullBody describes the toolchain the pull request adds.
+func pullBody(name string, src source.Source, content string) string {
+	d := Declare([]byte(content))
+	var b strings.Builder
+	fmt.Fprintf(&b, "Adds the `%s` toolchain, opened with the toolchain-manager's `create_toolchain`.\n\n", name)
+	fmt.Fprintf(&b, "- Harnesses: %s\n", strings.Join(d.Harnesses, ", "))
+	for _, t := range d.Tools {
+		fmt.Fprintf(&b, "- `%s`: `%s`\n", t.Name, t.Version)
+	}
+	if len(d.Egress) > 0 {
+		fmt.Fprintf(&b, "- Egress: %s\n", strings.Join(d.Egress, ", "))
+	}
+	fmt.Fprintf(&b, "\nThe toolchain contract check verifies it on this pull request; its merge publishes `%s/%s`.\n", src.Registry, name)
+	return b.String()
+}
+
+// one returns the offered source ref names, or the only offered one.
+func (c *Catalog) one(ctx context.Context, ref string) (source.Source, error) {
+	offered, err := c.offered(ctx, ref)
+	if err != nil {
+		return source.Source{}, err
+	}
+	switch len(offered) {
+	case 0:
+		return source.Source{}, errors.New("the installation offers no source: add_source adds one")
+	case 1:
+		return offered[0], nil
+	}
+	names := make([]string, len(offered))
+	for i, s := range offered {
+		names[i] = s.Name
+	}
+	return source.Source{}, fmt.Errorf("name the source, one of %s", strings.Join(names, ", "))
+}

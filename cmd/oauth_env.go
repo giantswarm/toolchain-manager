@@ -38,16 +38,20 @@ type trustedIssuerEntry struct {
 // whether the deprecated flags supplied them. OAUTH_TRUSTED_ISSUERS, when
 // lookup finds it, wins over the flags: the flags then set nothing. The flags
 // trust Dex as the OpenID Provider people sign in with, as an entry of
-// OAUTH_TRUSTED_ISSUERS. The authorization server is always off.
+// OAUTH_TRUSTED_ISSUERS, with the authorization server off. Otherwise
+// OAUTH_ENABLE_AUTHORIZATION_SERVER is mcp-oauth's: the chart sets it false
+// unless the server holds the people's GitHub grants, whose connect flow signs
+// them in at this server's own authorization server.
 func oauthEnvironment(o *serveOptions, lookup func(string) (string, bool)) (map[string]string, bool, error) {
 	present := func(name string) bool {
 		v, ok := lookup(name)
 		return ok && v != ""
 	}
-	set := map[string]string{"OAUTH_ENABLE_AUTHORIZATION_SERVER": "false"}
+	set := map[string]string{}
 	if present("OAUTH_TRUSTED_ISSUERS") || o.dexIssuer == "" {
 		return set, false, nil
 	}
+	set["OAUTH_ENABLE_AUTHORIZATION_SERVER"] = "false"
 	issuer := strings.TrimRight(o.dexIssuer, "/")
 	jwks := o.dexJWKSURL
 	if jwks == "" {

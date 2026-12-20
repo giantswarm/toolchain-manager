@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/giantswarm/mcp-oauth/handler"
+	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -22,7 +26,7 @@ func TestTracesUseOTLPHTTP(t *testing.T) {
 		path, contentType string
 		payload           []byte
 	}
-	exports := make(chan export, 1)
+	exports := make(chan export, 2)
 	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		payload, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -36,27 +40,36 @@ func TestTracesUseOTLPHTTP(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
 	t.Setenv("OTEL_TRACES_EXPORTER", "otlp")
 	t.Setenv("OTEL_METRICS_EXPORTER", "none")
+	t.Setenv("OTEL_LOGS_EXPORTER", "otlp")
 	flushTelemetry, err := initTelemetry(t.Context())
 	require.NoError(t, err)
 
 	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/mcp", nil)
+	const queryValue = "private-query-fixture"
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/connect/github/callback?code="+queryValue, nil)
 	request.Header.Set("traceparent", "00-"+traceID+"-00f067aa0ba902b7-01")
-	traced(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	traced(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, queryValue, r.URL.Query().Get("code"))
+		slog.InfoContext(r.Context(), "handled test callback")
 		w.WriteHeader(http.StatusNoContent)
 	})).ServeHTTP(httptest.NewRecorder(), request)
 	flushTelemetry()
 
-	select {
-	case got := <-exports:
-		require.Equal(t, "/v1/traces", got.path)
-		require.Equal(t, "application/x-protobuf", got.contentType)
-		traceBytes, err := hex.DecodeString(traceID)
-		require.NoError(t, err)
-		require.Contains(t, string(got.payload), string(traceBytes))
-	default:
-		t.Fatal("collector received no OTLP/HTTP request")
+	traceBytes, err := hex.DecodeString(traceID)
+	require.NoError(t, err)
+	paths := map[string]bool{}
+	for range 2 {
+		select {
+		case got := <-exports:
+			paths[got.path] = true
+			require.Equal(t, "application/x-protobuf", got.contentType)
+			require.Contains(t, string(got.payload), string(traceBytes))
+			require.NotContains(t, string(got.payload), queryValue)
+		default:
+			t.Fatal("collector did not receive traces and logs")
+		}
 	}
+	require.Equal(t, map[string]bool{"/v1/traces": true, "/v1/logs": true}, paths)
 }
 
 func freePort(t *testing.T) int {
@@ -79,7 +92,7 @@ func TestToolDurationsServedOnMetricsPort(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(flushTelemetry)
 
-	server := mcpserver.NewMCPServer("toolchain-manager", "test", toolMetrics())
+	server := mcpserver.NewMCPServer("toolchain-manager", "test", toolPolicy())
 	server.AddTool(mcp.NewTool("list_sources"), func(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return mcp.NewToolResultText("ok"), nil
 	})
@@ -110,4 +123,32 @@ func TestToolDurationsServedOnMetricsPort(t *testing.T) {
 	}, 5*time.Second, 50*time.Millisecond)
 	require.Contains(t, body, "mcp_server_operation_duration_seconds")
 	require.Contains(t, body, `gen_ai_tool_name="list_sources"`)
+}
+
+// TestToolCallAuditNamesTheCallerWithoutTheirEmail: the audit record of a
+// call carries the validated issuer and subject, never the email.
+func TestToolCallAuditNamesTheCallerWithoutTheirEmail(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	server := mcpserver.NewMCPServer("toolchain-manager", "test", toolPolicy())
+	server.AddTool(mcp.NewTool("list_sources"), func(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return mcp.NewToolResultText("ok"), nil
+	})
+	mcpClient, err := client.NewInProcessClient(server)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = mcpClient.Close() })
+	_, err = mcpClient.Initialize(t.Context(), mcp.InitializeRequest{})
+	require.NoError(t, err)
+	request := mcp.CallToolRequest{}
+	request.Params.Name = "list_sources"
+	ctx := handler.ContextWithUserInfo(t.Context(), &providers.UserInfo{ID: "jane", Issuer: "https://dex.example", Email: "jane@example.com", EmailVerified: true})
+	_, err = mcpClient.CallTool(ctx, request)
+	require.NoError(t, err)
+
+	require.Contains(t, logs.String(), `"subject":"jane"`)
+	require.Contains(t, logs.String(), `"issuer":"https://dex.example"`)
+	require.NotContains(t, logs.String(), "jane@example.com")
 }

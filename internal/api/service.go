@@ -11,11 +11,11 @@ import (
 	"strings"
 
 	"github.com/giantswarm/toolchain-manager/internal/binaries"
+	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
 	"github.com/giantswarm/toolchain-manager/internal/packages"
+	"github.com/giantswarm/toolchain-manager/internal/scaffold"
 	"github.com/giantswarm/toolchain-manager/internal/source"
-	"github.com/giantswarm/toolchain-manager/internal/sources"
 	"github.com/giantswarm/toolchain-manager/internal/toolchain"
-	"github.com/giantswarm/toolchain-manager/internal/toolchains"
 )
 
 // BinaryResolver pins a binary by version and checksum.
@@ -26,16 +26,16 @@ type BinaryResolver interface {
 // Service holds what the tools use.
 type Service struct {
 	Sources  *packages.Registry
-	Writer   toolchain.Writer
+	Writer   dockerfile.Writer
 	Binaries BinaryResolver
 	// DefaultSource is the package source a tool uses when none is named.
 	DefaultSource string
 	// ToolchainSources keeps the installation's toolchain sources; nil
 	// serves no source tools.
-	ToolchainSources *sources.Manager
+	ToolchainSources *source.Manager
 	// Toolchains reads the offered sources' published toolchains; nil
 	// serves no toolchain tools.
-	Toolchains *toolchains.Catalog
+	Toolchains *toolchain.Catalog
 }
 
 // SearchResult is search_packages' answer.
@@ -82,7 +82,7 @@ type ToolchainResult struct {
 	Path       string `json:"path"`
 	Dockerfile string `json:"dockerfile"`
 	// Spec is what the Dockerfile is made of, as its spec line holds it.
-	Spec toolchain.Spec `json:"spec"`
+	Spec dockerfile.Spec `json:"spec"`
 	// Closure is everything the toolchain's packages install.
 	Closure *packages.Closure `json:"closure,omitempty"`
 }
@@ -98,23 +98,23 @@ type Target struct {
 }
 
 // spec returns the toolchain the target names.
-func (s *Service) spec(t Target) (toolchain.Spec, packages.Source, error) {
+func (s *Service) spec(t Target) (dockerfile.Spec, packages.Source, error) {
 	if strings.TrimSpace(t.Dockerfile) != "" {
-		spec, err := toolchain.Read([]byte(t.Dockerfile))
-		if errors.Is(err, toolchain.ErrHandWritten) {
-			return toolchain.Spec{}, nil, fmt.Errorf("%w; change it by hand, the contract check verifies it as any other", err)
+		spec, err := dockerfile.Read([]byte(t.Dockerfile))
+		if errors.Is(err, dockerfile.ErrHandWritten) {
+			return dockerfile.Spec{}, nil, fmt.Errorf("%w; change it by hand, the contract check verifies it as any other", err)
 		}
 		if err != nil {
-			return toolchain.Spec{}, nil, err
+			return dockerfile.Spec{}, nil, err
 		}
 		if t.Name != "" && t.Name != spec.Name {
-			return toolchain.Spec{}, nil, fmt.Errorf("the Dockerfile is toolchain %s, not %s", spec.Name, t.Name)
+			return dockerfile.Spec{}, nil, fmt.Errorf("the Dockerfile is toolchain %s, not %s", spec.Name, t.Name)
 		}
 		if t.Source != "" && t.Source != spec.Source {
-			return toolchain.Spec{}, nil, fmt.Errorf("toolchain %s builds from the %s source, not %s", spec.Name, spec.Source, t.Source)
+			return dockerfile.Spec{}, nil, fmt.Errorf("toolchain %s builds from the %s source, not %s", spec.Name, spec.Source, t.Source)
 		}
 		if t.Branch != "" && t.Branch != spec.Branch {
-			return toolchain.Spec{}, nil, fmt.Errorf("toolchain %s builds on %s, not %s", spec.Name, spec.Branch, t.Branch)
+			return dockerfile.Spec{}, nil, fmt.Errorf("toolchain %s builds on %s, not %s", spec.Name, spec.Branch, t.Branch)
 		}
 		if len(t.Harnesses) > 0 {
 			spec.Harnesses = t.Harnesses
@@ -123,11 +123,11 @@ func (s *Service) spec(t Target) (toolchain.Spec, packages.Source, error) {
 		return spec, src, err
 	}
 	if t.Name == "" {
-		return toolchain.Spec{}, nil, errors.New("name a new toolchain or pass the Dockerfile of an existing one")
+		return dockerfile.Spec{}, nil, errors.New("name a new toolchain or pass the Dockerfile of an existing one")
 	}
 	src, err := s.source(t.Source)
 	if err != nil {
-		return toolchain.Spec{}, nil, err
+		return dockerfile.Spec{}, nil, err
 	}
 	branch := t.Branch
 	if branch == "" {
@@ -137,7 +137,7 @@ func (s *Service) spec(t Target) (toolchain.Spec, packages.Source, error) {
 	if len(harnesses) == 0 {
 		harnesses = src.Harnesses()
 	}
-	return toolchain.Spec{Name: t.Name, Source: src.Name(), Branch: branch, Harnesses: harnesses}, src, nil
+	return dockerfile.Spec{Name: t.Name, Source: src.Name(), Branch: branch, Harnesses: harnesses}, src, nil
 }
 
 // AddPackages adds packages (name or name=version) to the target's
@@ -185,7 +185,7 @@ func (s *Service) AddPackages(ctx context.Context, t Target, pkgs []string, tool
 			tools = append(tools, ts...)
 		}
 	}
-	spec = toolchain.AddPackages(spec, pins, tools)
+	spec = dockerfile.AddPackages(spec, pins, tools)
 	all := make([]string, 0, len(spec.Packages))
 	for _, p := range spec.Packages {
 		all = append(all, p.Name)
@@ -218,44 +218,44 @@ func (s *Service) AddBinary(ctx context.Context, t Target, req binaries.Request,
 		tool.Version = b.Name + " --version"
 	}
 	tool.Path = "usr/local/bin/" + b.Name
-	return s.result(toolchain.AddBinary(spec, b, tool))
+	return s.result(dockerfile.AddBinary(spec, b, tool))
 }
 
-func (s *Service) result(spec toolchain.Spec) (ToolchainResult, error) {
-	dockerfile, err := s.Writer.Write(spec)
+func (s *Service) result(spec dockerfile.Spec) (ToolchainResult, error) {
+	content, err := s.Writer.Write(spec)
 	if err != nil {
 		return ToolchainResult{}, err
 	}
 	// Read the spec back as written: its base filled in.
-	spec, err = toolchain.Read(dockerfile)
+	spec, err = dockerfile.Read(content)
 	if err != nil {
 		return ToolchainResult{}, err
 	}
 	return ToolchainResult{
 		Toolchain:  spec.Name,
 		Path:       "toolchains/" + spec.Name + "/Dockerfile",
-		Dockerfile: string(dockerfile),
+		Dockerfile: string(content),
 		Spec:       spec,
 	}, nil
 }
 
 // ExampleToolchain is the toolchain init_source writes as the example: jq
 // from the default package source's default branch.
-func (s *Service) ExampleToolchain(ctx context.Context) (toolchain.Spec, error) {
+func (s *Service) ExampleToolchain(ctx context.Context) (dockerfile.Spec, error) {
 	res, err := s.AddPackages(ctx, Target{Name: "jq"}, []string{"jq"}, nil)
 	if err != nil {
-		return toolchain.Spec{}, err
+		return dockerfile.Spec{}, err
 	}
 	return res.Spec, nil
 }
 
 // InitSource renders a new source's files.
-func (s *Service) InitSource(ctx context.Context, repository, registry string, renovate bool) ([]source.File, error) {
+func (s *Service) InitSource(ctx context.Context, repository, registry string, renovate bool) ([]scaffold.File, error) {
 	example, err := s.ExampleToolchain(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return source.Render(s.Writer, source.Options{Repository: repository, Registry: registry, Renovate: renovate, Example: example})
+	return scaffold.Render(s.Writer, scaffold.Options{Repository: repository, Registry: registry, Renovate: renovate, Example: example})
 }
 
 func (s *Service) source(name string) (packages.Source, error) {

@@ -1,0 +1,41 @@
+# The deprecated keys the chart still accepts for one release: muster's grant
+# of the GitHub App (github.grantApp), oauth.requestStateSecret,
+# muster.mcpUrl and agentManagerToolsPrefix (ignored), the old networkPolicy
+# keys and the top-level serviceMonitor. These values are only used by CI;
+# they are never installed.
+global:
+  domain: example.com
+oauth:
+  resourceServer:
+    trustedIssuers:
+      - issuer: https://dex.example.com
+        jwksURI: https://dex.example.com/keys
+        audiences: [muster]
+        openIDProvider: true
+  requestStateSecret:
+    name: toolchain-manager-request-state
+    key: key
+github:
+  grantApp: github
+muster:
+  mcpUrl: http://muster.agent-platform.svc.cluster.local:8090/mcp
+  agentManagerToolsPrefix: x_agent-manager_
+  mcpServer:
+    enabled: true
+networkPolicy:
+  enabled: true
+  gatewayPeers:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: muster
+  ingressNamespaces: [agent-platform]
+  metricsPeers:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: prometheus
+  metricsNamespaces: [monitoring]
+  allowKubeAPI: false
+  egressCIDRs: [10.0.0.0/16]
+serviceMonitor:
+  enabled: true
+  interval: 30s

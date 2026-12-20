@@ -1,25 +1,28 @@
-// Package github asks GitHub, with the person's user-to-server token of the
-// toolchain-manager's GitHub App, who the person is, whether the App's
-// installation grants a repository, and what a granted repository holds:
-// its releases, files, pull requests and the CI results of its commits; and
-// it opens a pull request as the person. A user-to-server token reaches a
-// repository only where the App is installed and the person has access, so a
-// repository it reads or writes is one the App's installation grants.
+// Package github is GitHub as the host of the toolchain sources, acting with
+// the person's user-to-server token of the toolchain-manager's GitHub App. A
+// user-to-server token reaches a repository only where the App is installed
+// and the person has access, so a repository it reads or writes is one the
+// App's installation grants.
+//
+// Commits and pull requests go through gitops-commit's forge (Remote). The
+// reads forge does not model, such as the person's push permission, a
+// commit's CI jobs, the pull requests of a branch family including closed
+// ones, releases and tags, go through google/go-github, behind an RFC 9111
+// private cache that revalidates every read with the caller's own token.
 package github
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/giantswarm/gitops-commit/forge"
+	forgegithub "github.com/giantswarm/gitops-commit/forge/github"
+	gogithub "github.com/google/go-github/v93/github"
 )
 
 // DefaultAPI is github.com's API.
@@ -33,15 +36,138 @@ var (
 	ErrNotFound = errors.New("not found")
 )
 
-// Client is a GitHub API client authenticating with the token each call
-// passes.
+// Client reaches GitHub with the token each call passes.
 type Client struct {
 	// API is the API's base URL; empty is DefaultAPI.
-	API  string
+	API string
+	// HTTP carries every request; nil is a client with a 20s timeout.
 	HTTP *http.Client
 
-	releasesMu   sync.Mutex
-	releasePages map[releasePageKey]releasePage
+	cacheOnce sync.Once
+	cached    *http.Client
+}
+
+// Remote is the person's forge remote of the repository host: the commits
+// and pull requests it opens are theirs.
+type Remote interface {
+	forge.OneRemote
+	forge.Reader
+	forge.HeadReader
+}
+
+// Remote returns the forge remote acting with token. It bypasses the cache,
+// so a write composes on the branch heads GitHub has now.
+func (c *Client) Remote(token string) (Remote, error) {
+	return forgegithub.New(token, c.options(c.httpClient())...)
+}
+
+func (c *Client) httpClient() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	return &http.Client{Timeout: 20 * time.Second}
+}
+
+// rest is go-github acting with token, its reads through the cache. An empty
+// token asks anonymously, which reaches a public repository.
+func (c *Client) rest(token string) (*gogithub.Client, error) {
+	opts := c.options(c.cachedHTTPClient())
+	if token != "" {
+		opts = append(opts, gogithub.WithAuthToken(token))
+	}
+	return gogithub.NewClient(opts...)
+}
+
+func (c *Client) cachedHTTPClient() *http.Client {
+	c.cacheOnce.Do(func() {
+		base := c.httpClient()
+		upstream := base.Transport
+		if upstream == nil {
+			upstream = http.DefaultTransport
+		}
+		c.cached = &http.Client{
+			Timeout:   base.Timeout,
+			Transport: revalidate{cachingTransport(varyByCredential{upstream})},
+		}
+	})
+	return c.cached
+}
+
+func (c *Client) options(hc *http.Client) []gogithub.ClientOptionsFunc {
+	opts := []gogithub.ClientOptionsFunc{gogithub.WithHTTPClient(hc)}
+	if c.API != "" && strings.TrimSuffix(c.API, "/") != DefaultAPI {
+		// The API root as configured: WithEnterpriseURLs would add /api/v3/.
+		base := strings.TrimSuffix(c.API, "/") + "/"
+		opts = append(opts, gogithub.WithURLs(&base, nil))
+	}
+	return opts
+}
+
+// revalidate asks the cache to revalidate every stored response with the
+// origin (RFC 9111 section 5.2.1.4, no-cache): GitHub checks the caller's
+// token on each read, and a 304 costs no rate limit.
+type revalidate struct{ next http.RoundTripper }
+
+func (t revalidate) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodGet && r.Header.Get("Cache-Control") == "" {
+		r = r.Clone(r.Context())
+		r.Header.Set("Cache-Control", "no-cache")
+	}
+	return t.next.RoundTrip(r)
+}
+
+// varyByCredential marks every response as varying by the request's
+// Authorization (RFC 9110 section 12.5.5), so the cache keeps each
+// credential's responses apart even where GitHub does not say so.
+type varyByCredential struct{ next http.RoundTripper }
+
+func (t varyByCredential) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(r)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range resp.Header.Values("Vary") {
+		for _, field := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(field), "Authorization") {
+				return resp, nil
+			}
+		}
+	}
+	resp.Header.Add("Vary", "Authorization")
+	return resp, nil
+}
+
+// apiError maps GitHub's answer to ErrRefused (401) and ErrNotFound (404).
+func apiError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var resp *gogithub.ErrorResponse
+	if errors.As(err, &resp) && resp.Response != nil {
+		switch resp.Response.StatusCode {
+		case http.StatusUnauthorized:
+			return ErrRefused
+		case http.StatusNotFound:
+			return ErrNotFound
+		}
+	}
+	var auth *forge.AuthError
+	if errors.As(err, &auth) && auth.Status == http.StatusUnauthorized {
+		return ErrRefused
+	}
+	return err
+}
+
+// RemoteError maps a forge remote's error as apiError does.
+func RemoteError(err error) error { return apiError(err) }
+
+// Repo is repository's forge name, owner/name.
+func Repo(repository string) (forge.Repository, error) {
+	owner, name, ok := strings.Cut(repository, "/")
+	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+		return forge.Repository{}, fmt.Errorf("repository %q: want owner/name", repository)
+	}
+	return forge.Repository{Owner: owner, Name: name}, nil
 }
 
 // Permissions are the person's permissions on a repository.
@@ -65,223 +191,54 @@ func (r Repository) Writable() bool {
 	return r.Permissions.Admin || r.Permissions.Maintain || r.Permissions.Push
 }
 
-// Login is the account the token is the person's on (GET /user).
-func (c *Client) Login(ctx context.Context, token string) (string, error) {
-	var user struct {
-		Login string `json:"login"`
-	}
-	if err := c.get(ctx, token, "/user", &user); err != nil {
-		return "", err
-	}
-	if user.Login == "" {
-		return "", errors.New("GET /user: no login in the answer")
-	}
-	return user.Login, nil
-}
-
 // Repository reads owner/name with the person's token: ErrNotFound when the
-// App's installation does not grant it or the person cannot read it.
+// App's installation does not grant it.
 func (c *Client) Repository(ctx context.Context, token, repository string) (Repository, error) {
-	path, err := repoPath(repository)
+	repo, gh, err := c.repo(token, repository)
 	if err != nil {
 		return Repository{}, err
 	}
-	var r Repository
-	err = c.get(ctx, token, path, &r)
-	return r, err
-}
-
-// Release is a GitHub Release as the person's token reads it.
-type Release struct {
-	TagName     string    `json:"tag_name"`
-	HTMLURL     string    `json:"html_url"`
-	Draft       bool      `json:"draft"`
-	Prerelease  bool      `json:"prerelease"`
-	PublishedAt time.Time `json:"published_at"`
-}
-
-// maxReleasePages bounds Releases: 1,000 releases.
-const maxReleasePages = 10
-
-// Releases lists owner/name's releases, newest first, with the person's
-// token: ErrNotFound when the App's installation does not grant it.
-func (c *Client) Releases(ctx context.Context, token, repository string) ([]Release, error) {
-	path, err := repoPath(repository)
+	r, _, err := gh.Repositories.Get(ctx, repo.Owner, repo.Name)
 	if err != nil {
-		return nil, err
+		return Repository{}, apiError(err)
 	}
-	var all []Release
-	for page := 1; page <= maxReleasePages; page++ {
-		batch, err := c.releasePage(ctx, token, fmt.Sprintf("%s/releases?per_page=100&page=%d", path, page))
-		if err != nil {
-			return nil, err
-		}
-		all = append(all, batch...)
-		if len(batch) < 100 {
-			break
-		}
-	}
-	return all, nil
-}
-
-type releasePageKey struct {
-	tokenHash [sha256.Size]byte
-	path      string
-}
-
-type releasePage struct {
-	etag     string
-	releases []Release
-}
-
-const maxCachedReleasePages = 512
-
-func (c *Client) releasePage(ctx context.Context, token, path string) ([]Release, error) {
-	key := releasePageKey{tokenHash: sha256.Sum256([]byte(token)), path: path}
-	c.releasesMu.Lock()
-	cached := c.releasePages[key]
-	c.releasesMu.Unlock()
-
-	resp, err := c.doConditional(ctx, token, http.MethodGet, path, "application/vnd.github+json", nil, cached.etag)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	noStore := strings.Contains(strings.ToLower(resp.Header.Get("Cache-Control")), "no-store")
-	if resp.StatusCode == http.StatusNotModified {
-		c.releasesMu.Lock()
-		if current, ok := c.releasePages[key]; ok && current.etag == cached.etag {
-			if noStore {
-				delete(c.releasePages, key)
-			} else if etag := resp.Header.Get("ETag"); etag != "" {
-				current.etag = etag
-				c.releasePages[key] = current
-			}
-		}
-		c.releasesMu.Unlock()
-		return cached.releases, nil
-	}
-	var releases []Release
-	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
-		return nil, err
-	}
-	etag := resp.Header.Get("ETag")
-	c.releasesMu.Lock()
-	defer c.releasesMu.Unlock()
-	if etag == "" || noStore {
-		delete(c.releasePages, key)
-		return releases, nil
-	}
-	if c.releasePages == nil || len(c.releasePages) >= maxCachedReleasePages {
-		c.releasePages = make(map[releasePageKey]releasePage)
-	}
-	c.releasePages[key] = releasePage{etag: etag, releases: releases}
-	return releases, nil
+	p := r.GetPermissions()
+	return Repository{
+		FullName: r.GetFullName(), HTMLURL: r.GetHTMLURL(), DefaultBranch: r.GetDefaultBranch(), Private: r.GetPrivate(),
+		Permissions: Permissions{Admin: p.GetAdmin(), Maintain: p.GetMaintain(), Push: p.GetPush()},
+	}, nil
 }
 
 // File reads a file of owner/name at ref (a branch, tag or commit) with the
 // person's token: ErrNotFound when there is none, or the App's installation
 // does not grant the repository.
 func (c *Client) File(ctx context.Context, token, repository, file, ref string) ([]byte, error) {
-	path, err := repoPath(repository)
+	repo, gh, err := c.repo(token, repository)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.do(ctx, token, http.MethodGet, path+"/contents/"+escapePath(file)+"?ref="+url.QueryEscape(ref), "application/vnd.github.raw+json", nil)
+	content, _, _, err := gh.Repositories.GetContents(ctx, repo.Owner, repo.Name, file, &gogithub.RepositoryContentGetOptions{Ref: ref})
+	if err != nil {
+		return nil, apiError(err)
+	}
+	if content == nil {
+		return nil, fmt.Errorf("%s in %s is a directory", file, repository)
+	}
+	text, err := content.GetContent()
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return []byte(text), nil
 }
 
-// escapePath escapes each segment of a slash-separated path.
-func escapePath(p string) string {
-	segments := strings.Split(p, "/")
-	for i, s := range segments {
-		segments[i] = url.PathEscape(s)
-	}
-	return strings.Join(segments, "/")
-}
-
-func repoPath(repository string) (string, error) {
-	owner, name, ok := strings.Cut(repository, "/")
-	if !ok {
-		return "", fmt.Errorf("repository %q: want owner/name", repository)
-	}
-	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name), nil
-}
-
-func (c *Client) get(ctx context.Context, token, path string, out any) error {
-	return c.send(ctx, token, http.MethodGet, path, nil, out)
-}
-
-// send sends method path with in as its JSON body and decodes a success's
-// answer into out, when out is set.
-func (c *Client) send(ctx context.Context, token, method, path string, in, out any) error {
-	resp, err := c.do(ctx, token, method, path, "application/vnd.github+json", in)
+func (c *Client) repo(token, repository string) (forge.Repository, *gogithub.Client, error) {
+	repo, err := Repo(repository)
 	if err != nil {
-		return err
+		return forge.Repository{}, nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if out == nil {
-		return nil
-	}
-	return json.NewDecoder(resp.Body).Decode(out)
-}
-
-// do sends method path, with in as its JSON body when set, and returns a
-// success's response, its body for the caller to close.
-func (c *Client) do(ctx context.Context, token, method, path, accept string, in any) (*http.Response, error) {
-	return c.doConditional(ctx, token, method, path, accept, in, "")
-}
-
-func (c *Client) doConditional(ctx context.Context, token, method, path, accept string, in any, etag string) (*http.Response, error) {
-	api := c.API
-	if api == "" {
-		api = DefaultAPI
-	}
-	var body io.Reader
-	if in != nil {
-		b, err := json.Marshal(in)
-		if err != nil {
-			return nil, err
-		}
-		body = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(api, "/")+path, body)
+	gh, err := c.rest(token)
 	if err != nil {
-		return nil, err
+		return forge.Repository{}, nil, err
 	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	req.Header.Set("Accept", accept)
-	if etag != "" {
-		req.Header.Set("If-None-Match", etag)
-	}
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	if in != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	hc := c.HTTP
-	if hc == nil {
-		hc = &http.Client{Timeout: 20 * time.Second}
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", method, path, err)
-	}
-	if (resp.StatusCode >= 200 && resp.StatusCode < 300) || (etag != "" && resp.StatusCode == http.StatusNotModified) {
-		return resp, nil
-	}
-	defer func() { _ = resp.Body.Close() }()
-	switch resp.StatusCode {
-	case http.StatusUnauthorized:
-		return nil, ErrRefused
-	case http.StatusNotFound:
-		return nil, ErrNotFound
-	}
-	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-	return nil, fmt.Errorf("%s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(msg)))
+	return repo, gh, nil
 }

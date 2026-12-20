@@ -1,0 +1,466 @@
+// Package toolchain lists and describes the toolchains an installation
+// offers: those its offered sources have published. A source's release
+// workflow publishes a toolchain only once it keeps the toolchain contract,
+// and records each version as a GitHub Release <name>/vX.Y.Z of the source,
+// its image <registry>/<name>:X.Y.Z. The releases and Dockerfiles are read
+// with the person's token of the toolchain-manager's GitHub App, so a
+// person sees the toolchains of the sources the App's installation grants
+// them.
+package toolchain
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
+	"github.com/giantswarm/toolchain-manager/internal/github"
+	"github.com/giantswarm/toolchain-manager/internal/source"
+	"github.com/giantswarm/toolchain-manager/internal/update"
+)
+
+// Catalog reads the offered sources' published toolchains.
+type Catalog struct {
+	Sources *source.Manager
+	// GitHub reads a source's releases and Dockerfiles with the person's
+	// token.
+	GitHub *github.Client
+	// Remotes opens the person's commits and pull requests in a source:
+	// (*github.Client).Remote.
+	Remotes func(token string) (github.Remote, error)
+	// Registry tells whether a published version's image exists; nil
+	// leaves it to the source's CI jobs.
+	Registry ImageChecker
+	// Updates keeps the outdated marks of the newest offered versions.
+	// Updater writes an update's Dockerfile.
+	// Either nil serves no updates.
+	Updates *update.Watch
+	Updater *update.Updater
+}
+
+// ImageChecker tells whether an image tag exists: registry.ErrUnknown when
+// the registry cannot be asked.
+type ImageChecker interface {
+	Exists(ctx context.Context, image string) (bool, error)
+}
+
+// Toolchain is a published toolchain of an offered source.
+type Toolchain struct {
+	Name       string `json:"name"`
+	Source     string `json:"source"`
+	Repository string `json:"repository"`
+	// Version is the newest offered version, or the one described.
+	Version string `json:"version"`
+	// Image is Version's image, <registry>/<name>:X.Y.Z.
+	Image       string     `json:"image"`
+	PublishedAt *time.Time `json:"publishedAt,omitempty"`
+	ReleaseURL  string     `json:"releaseURL,omitempty"`
+	// Versions are the published versions' names, newest first: the offered
+	// ones, and the deprecated ones too where asked.
+	Versions []string `json:"versions"`
+	// Published are those versions with their image and release metadata.
+	Published []Version `json:"published"`
+	// Deprecated is set when the whole toolchain is deprecated.
+	Deprecated *Deprecated `json:"deprecated,omitempty"`
+	// Outdated marks Version, the newest offered one, when a pin of it has
+	// a newer version: the background job's notification.
+	Outdated *update.Outdated `json:"outdated,omitempty"`
+
+	registry string
+	team     string
+	channel  string
+	releases map[string]github.Release
+}
+
+// Version is the release metadata for one published version of a toolchain.
+type Version struct {
+	Version     string     `json:"version"`
+	Image       string     `json:"image"`
+	PublishedAt *time.Time `json:"publishedAt,omitempty"`
+	ReleaseURL  string     `json:"releaseURL,omitempty"`
+	// Deprecated is set on a deprecated version.
+	Deprecated *Deprecated `json:"deprecated,omitempty"`
+}
+
+// Deprecated is who deprecated a toolchain or a version, and why.
+type Deprecated struct {
+	By     string     `json:"by"`
+	At     *time.Time `json:"at,omitempty"`
+	Reason string     `json:"reason,omitempty"`
+}
+
+// Unreachable is an offered source whose toolchains could not be read.
+type Unreachable struct {
+	Source       string `json:"source"`
+	Repository   string `json:"repository"`
+	Reason       string `json:"reason"`
+	Inaccessible bool   `json:"inaccessible,omitempty"`
+}
+
+// Answer is a tool's message to the person.
+type Answer struct {
+	Message string `json:"message,omitempty"`
+}
+
+// ListResult is list_toolchains' answer.
+type ListResult struct {
+	Toolchains  []Toolchain   `json:"toolchains"`
+	Unreachable []Unreachable `json:"unreachable,omitempty"`
+	Answer
+}
+
+// ListOptions narrow list_toolchains.
+type ListOptions struct {
+	// Source is one source's name or repository.
+	Source string
+	// Name is one toolchain's name.
+	Name  string
+	Names []string
+	// Deprecated lists the deprecated toolchains and versions too, marked.
+	Deprecated bool
+}
+
+// List returns the published toolchains of the offered sources, sorted by
+// name and source, each with its versions and image references. A deprecated
+// toolchain or version is not offered, so it is left out unless
+// opts.Deprecated asks for it.
+func (c *Catalog) List(ctx context.Context, opts ListOptions) (ListResult, error) {
+	names := opts.Names
+	if name := strings.TrimSpace(opts.Name); name != "" {
+		names = []string{name}
+	}
+	res, err := c.published(ctx, opts.Source, names...)
+	if res.Toolchains == nil {
+		res.Toolchains = []Toolchain{}
+	}
+	if err != nil {
+		return res.ListResult, err
+	}
+	if !opts.Deprecated {
+		offered := res.Toolchains[:0]
+		for _, t := range res.Toolchains {
+			if t, ok := t.offered(); ok {
+				offered = append(offered, t)
+			}
+		}
+		res.Toolchains = offered
+	}
+	for i := range res.Toolchains {
+		c.markOutdated(ctx, &res.Toolchains[i])
+	}
+	res.Message = fmt.Sprintf("%d toolchains from %d sources", len(res.Toolchains), res.reached)
+	if len(res.Unreachable) > 0 {
+		res.Message += fmt.Sprintf("; %d sources unreachable", len(res.Unreachable))
+	}
+	return res.ListResult, nil
+}
+
+// catalogRead is every published toolchain, deprecations marked, and how
+// many sources were read.
+type catalogRead struct {
+	ListResult
+	reached int
+}
+
+// published reads the offered sources' releases, the ones of source ref or
+// of toolchain name when set, and marks the deprecated toolchains and
+// versions.
+func (c *Catalog) published(ctx context.Context, ref string, names ...string) (catalogRead, error) {
+	token, err := c.Sources.Credentials.Token(ctx)
+	if err != nil {
+		return catalogRead{}, err
+	}
+	read, err := c.readPublished(ctx, token, ref, names...)
+	if errors.Is(err, github.ErrRefused) {
+		return catalogRead{}, c.Sources.Credentials.TokenRejected(ctx, token)
+	}
+	return read, err
+}
+
+func (c *Catalog) readPublished(ctx context.Context, token, ref string, names ...string) (catalogRead, error) {
+	offered, err := c.offered(ctx, ref)
+	if err != nil {
+		return catalogRead{}, err
+	}
+	deprecations, err := c.deprecations(ctx)
+	if err != nil {
+		return catalogRead{}, err
+	}
+	res := catalogRead{ListResult: ListResult{Toolchains: []Toolchain{}}}
+	for _, s := range offered {
+		releases, err := c.GitHub.Releases(ctx, token, s.Repository)
+		switch {
+		case errors.Is(err, github.ErrRefused):
+			return catalogRead{}, err
+		case errors.Is(err, github.ErrNotFound):
+			res.Unreachable = append(res.Unreachable, Unreachable{Source: s.Name, Repository: s.Repository,
+				Reason: "the toolchain-manager's GitHub App does not reach it with your sign-in: it is not installed there, or you have no access", Inaccessible: true})
+			continue
+		case err != nil:
+			res.Unreachable = append(res.Unreachable, Unreachable{Source: s.Name, Repository: s.Repository, Reason: err.Error()})
+			continue
+		}
+		res.reached++
+		for _, t := range published(s, releases) {
+			if len(names) == 0 || slices.Contains(names, t.Name) {
+				res.Toolchains = append(res.Toolchains, deprecations.mark(t))
+			}
+		}
+	}
+	sort.Slice(res.Toolchains, func(i, j int) bool {
+		a, b := res.Toolchains[i], res.Toolchains[j]
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		return a.Source < b.Source
+	})
+	return res, nil
+}
+
+func dockerfilePath(name string) string { return "toolchains/" + name + "/Dockerfile" }
+
+// Description is describe_toolchain's toolchain: one published version and
+// what its image declares.
+type Description struct {
+	Toolchain
+	Declaration
+	// Written: the manager wrote the version's Dockerfile, so add_packages
+	// and add_binary change it; else it is hand-written.
+	Written bool `json:"written"`
+	// Dockerfile is the version's Dockerfile in the source.
+	Dockerfile string `json:"dockerfile"`
+}
+
+// DescribeResult is describe_toolchain's answer.
+type DescribeResult struct {
+	Toolchain *Description `json:"toolchain,omitempty"`
+	Answer
+}
+
+// Describe describes the published toolchain name at version (the newest
+// offered when empty or latest), of the source ref names when two sources
+// publish it. A deprecated version is described, marked.
+func (c *Catalog) Describe(ctx context.Context, name, ref, version string) (DescribeResult, error) {
+	t, err := c.find(ctx, name, ref)
+	if err != nil {
+		return DescribeResult{}, err
+	}
+	if v := strings.TrimSpace(version); v != "" && v != "latest" {
+		v = normalizeVersion(v)
+		if _, ok := t.releases[v]; !ok {
+			return DescribeResult{}, fmt.Errorf("toolchain %s has no published version %s; it has %s", name, v, strings.Join(t.versionNames(), ", "))
+		}
+		t = t.at(v)
+	}
+	token, err := c.Sources.Credentials.Token(ctx)
+	if err != nil {
+		return DescribeResult{}, err
+	}
+	tag := t.Name + "/" + t.Version
+	path := dockerfilePath(t.Name)
+	content, err := c.GitHub.File(ctx, token, t.Repository, path, tag)
+	if errors.Is(err, github.ErrRefused) {
+		return DescribeResult{}, c.Sources.Credentials.TokenRejected(ctx, token)
+	}
+	if err != nil {
+		return DescribeResult{}, fmt.Errorf("read %s at %s in %s: %w", path, tag, t.Repository, err)
+	}
+	_, readErr := dockerfile.Read(content)
+	c.markOutdated(ctx, &t)
+	d := &Description{
+		Toolchain:   t,
+		Declaration: Declare(content),
+		Written:     readErr == nil,
+		Dockerfile:  "https://github.com/" + t.Repository + "/blob/" + tag + "/" + path,
+	}
+	msg := fmt.Sprintf("%s %s of %s: %d tools, image %s", t.Name, t.Version, t.Repository, len(d.Tools), t.Image)
+	if dep := t.deprecated(t.Version); dep != nil {
+		msg += fmt.Sprintf("; deprecated by %s, not offered", dep.By)
+	}
+	return DescribeResult{Toolchain: d, Answer: Answer{Message: msg}}, nil
+}
+
+// find is the one published toolchain name, of the source ref names when
+// two sources publish it, at its newest offered version (its newest when
+// none is offered), deprecated versions included.
+func (c *Catalog) find(ctx context.Context, name, ref string) (Toolchain, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return Toolchain{}, errors.New("name the toolchain, as list_toolchains shows it")
+	}
+	list, err := c.published(ctx, ref, name)
+	if err != nil {
+		return Toolchain{}, err
+	}
+	switch len(list.Toolchains) {
+	case 0:
+		msg := fmt.Sprintf("no published toolchain %s: list_toolchains shows them", name)
+		if len(list.Unreachable) > 0 {
+			msg += fmt.Sprintf(" (%d sources unreachable)", len(list.Unreachable))
+		}
+		return Toolchain{}, errors.New(msg)
+	case 1:
+	default:
+		names := make([]string, len(list.Toolchains))
+		for i, t := range list.Toolchains {
+			names[i] = t.Source
+		}
+		return Toolchain{}, fmt.Errorf("toolchain %s is published by the sources %s: name the source", name, strings.Join(names, " and "))
+	}
+	t := list.Toolchains[0]
+	if o, ok := t.offered(); ok {
+		t = t.at(o.Version)
+	}
+	return t, nil
+}
+
+// offered returns the offered sources, or the one ref names by name or
+// repository.
+func (c *Catalog) offered(ctx context.Context, ref string) ([]source.Source, error) {
+	offered, err := c.Sources.Offered(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return offered, nil
+	}
+	repo, _ := source.NormalizeRepository(ref)
+	for _, s := range offered {
+		if strings.EqualFold(s.Name, ref) || strings.EqualFold(s.Repository, repo) {
+			return []source.Source{s}, nil
+		}
+	}
+	return nil, fmt.Errorf("no offered source %s: list_sources shows the sources and whether their toolchains are offered", ref)
+}
+
+// releaseTag is a toolchain version's release tag, <name>/vX.Y.Z.
+var releaseTag = regexp.MustCompile(`^([a-z0-9][a-z0-9-]*)/(v(\d+)\.(\d+)\.(\d+))$`)
+
+// published groups a source's releases into its toolchains: drafts and
+// pre-releases are not published.
+func published(s source.Source, releases []github.Release) []Toolchain {
+	byName := map[string]*Toolchain{}
+	for _, r := range releases {
+		m := releaseTag.FindStringSubmatch(r.TagName)
+		if m == nil || r.Draft || r.Prerelease {
+			continue
+		}
+		t, ok := byName[m[1]]
+		if !ok {
+			t = &Toolchain{Name: m[1], Source: s.Name, Repository: s.Repository, registry: s.Registry, team: s.Team, channel: s.SlackChannel, releases: map[string]github.Release{}}
+			byName[m[1]] = t
+		}
+		t.releases[m[2]] = r
+	}
+	out := make([]Toolchain, 0, len(byName))
+	for _, t := range byName {
+		names := make([]string, 0, len(t.releases))
+		for v := range t.releases {
+			names = append(names, v)
+		}
+		sort.Slice(names, func(i, j int) bool { return newer(names[i], names[j]) })
+		for _, v := range names {
+			t.Published = append(t.Published, t.version(v))
+		}
+		t.Versions = names
+		out = append(out, t.at(names[0]))
+	}
+	return out
+}
+
+// version is one of the toolchain's published versions, without what its
+// image declares.
+func (t Toolchain) version(version string) Version {
+	r := t.releases[version]
+	v := Version{Version: version, Image: t.registry + "/" + t.Name + ":" + strings.TrimPrefix(version, "v"), ReleaseURL: r.HTMLURL}
+	if !r.PublishedAt.IsZero() {
+		p := r.PublishedAt.UTC()
+		v.PublishedAt = &p
+	}
+	return v
+}
+
+// at is the toolchain at one of its published versions.
+func (t Toolchain) at(version string) Toolchain {
+	v := t.version(version)
+	t.Version, t.Image, t.ReleaseURL, t.PublishedAt = v.Version, v.Image, v.ReleaseURL, v.PublishedAt
+	return t
+}
+
+// offered is the toolchain as the installation offers it: its versions
+// that are not deprecated, at the newest of them; false when the toolchain
+// is deprecated or every version is.
+func (t Toolchain) offered() (Toolchain, bool) {
+	if t.Deprecated != nil {
+		return Toolchain{}, false
+	}
+	var versions []Version
+	for _, v := range t.Published {
+		if v.Deprecated == nil {
+			versions = append(versions, v)
+		}
+	}
+	if len(versions) == 0 {
+		return Toolchain{}, false
+	}
+	t = t.at(versions[0].Version)
+	t.Published = versions
+	t.Versions = t.versionNames()
+	return t, true
+}
+
+// deprecated is the deprecation of version, or of the whole toolchain.
+func (t Toolchain) deprecated(version string) *Deprecated {
+	if t.Deprecated != nil {
+		return t.Deprecated
+	}
+	for _, v := range t.Published {
+		if v.Version == version {
+			return v.Deprecated
+		}
+	}
+	return nil
+}
+
+func (t Toolchain) versionNames() []string {
+	out := make([]string, len(t.Published))
+	for i, v := range t.Published {
+		out[i] = v.Version
+	}
+	return out
+}
+
+// normalizeVersion is a version as a release tag names it, vX.Y.Z.
+func normalizeVersion(v string) string {
+	v = strings.TrimSpace(v)
+	if v != "" && !strings.HasPrefix(v, "v") {
+		v = "v" + v
+	}
+	return v
+}
+
+// newer compares two vX.Y.Z versions.
+func newer(a, b string) bool {
+	pa, pb := semver(a), semver(b)
+	for i := range pa {
+		if pa[i] != pb[i] {
+			return pa[i] > pb[i]
+		}
+	}
+	return false
+}
+
+func semver(v string) [3]int {
+	var out [3]int
+	for i, p := range strings.SplitN(strings.TrimPrefix(v, "v"), ".", 3) {
+		out[i], _ = strconv.Atoi(p)
+	}
+	return out
+}

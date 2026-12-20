@@ -1,0 +1,4 @@
+# Fixed test encryption keys (the base64 of "0123456789abcdef" twice) in a
+# commit of giantswarm/toolchain-manager#180; the tests generate their key since.
+177f5170bfdb8be87bd312abf6dbc53d173f041a:internal/api/connect_test.go:generic-api-key:21
+177f5170bfdb8be87bd312abf6dbc53d173f041a:internal/server/oauth_test.go:generic-api-key:28

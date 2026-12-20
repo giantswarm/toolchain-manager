@@ -19,16 +19,17 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/giantswarm/toolchain-manager/internal/binaries"
+	"github.com/giantswarm/toolchain-manager/internal/dockerfile"
+	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/packages"
 	"github.com/giantswarm/toolchain-manager/internal/packages/alpine"
-	"github.com/giantswarm/toolchain-manager/internal/source"
-	"github.com/giantswarm/toolchain-manager/internal/toolchain"
+	"github.com/giantswarm/toolchain-manager/internal/scaffold"
 )
 
 // The golden files under testdata/golden: each toolchains/<case>/Dockerfile
 // is built and checked with the toolchain contract in CI
 // (.github/workflows/toolchain-contract.yaml); init/ is init_source's output.
-var update = flag.Bool("update", false, "rewrite the golden files")
+var updateGolden = flag.Bool("update", false, "rewrite the golden files")
 
 // golangciLint is the golangci-lint release the fake GitHub serves, with the
 // real assets' URLs and digests, so the golden Dockerfile builds.
@@ -55,8 +56,8 @@ func newTestClient(t *testing.T, extra ...packages.Source) *client.Client {
 	}
 	svc := &Service{
 		Sources:       sources,
-		Writer:        toolchain.Writer{Sources: sources},
-		Binaries:      binaries.Resolver{API: gh.URL, Client: gh.Client()},
+		Writer:        dockerfile.Writer{Sources: sources},
+		Binaries:      binaries.Resolver{Releases: &github.Client{API: gh.URL, HTTP: gh.Client()}, Client: gh.Client()},
 		DefaultSource: alpine.Name,
 	}
 	c, err := client.NewInProcessClient(NewMCPServer(svc, "test"))
@@ -100,7 +101,7 @@ func call(t *testing.T, c *client.Client, tool string, args map[string]any, out 
 func golden(t *testing.T, path, got string) {
 	t.Helper()
 	path = filepath.Join("testdata", "golden", path)
-	if *update {
+	if *updateGolden {
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -322,7 +323,7 @@ func TestASecondPackageSourcePlugsIn(t *testing.T) {
 func TestInitSourceWritesTheGoldenTemplate(t *testing.T) {
 	c := newTestClient(t)
 	var res struct {
-		Files []source.File `json:"files"`
+		Files []scaffold.File `json:"files"`
 	}
 	if e := call(t, c, ToolInitSource, map[string]any{
 		"repository": "example/toolchains", "registry": "registry.example.com/example/toolchains", "renovate": true,

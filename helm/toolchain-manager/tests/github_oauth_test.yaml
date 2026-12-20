@@ -1,0 +1,226 @@
+# The GitHub App's OAuth client (github.oauth.client), whose per-person grants
+# the manager holds, beside the deprecated muster grant (github.grantApp); the
+# registration pinned to the App (muster.mcpServer.auth.authorizationServer)
+# is refused.
+#
+# Run with: helm unittest helm/toolchain-manager
+suite: github oauth client
+templates:
+  - templates/deployment.yaml
+  - templates/mcpserver.yaml
+  - templates/sources-configmap.yaml
+  - templates/NOTES.txt
+  - templates/networkpolicy.yaml
+  - templates/ciliumnetworkpolicy.yaml
+release:
+  name: toolchain-manager
+  namespace: agent-platform
+set:
+  global: {domain: example.com}
+  oauth:
+    resourceServer:
+      trustedIssuers:
+        - {issuer: https://dex.example.com, jwksURI: https://dex.example.com/keys, audiences: [muster], openIDProvider: true}
+  muster:
+    mcpServer: {enabled: true}
+tests:
+  - it: renders the App's client and mounts its secret
+    set:
+      oauth:
+        authorizationServer:
+          enabled: true
+          openIDProvider:
+            type: dex
+            issuer: https://dex.example.com
+            client: {id: toolchain-manager, secretKeyRef: {name: toolchain-manager-dex, key: client-secret}}
+      github:
+        oauth:
+          client:
+            id: Iv23liexample
+            secretKeyRef: {name: github-app, key: client-secret}
+    asserts:
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_ID
+            value: Iv23liexample
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_SECRET_FILE
+            value: /etc/toolchain-manager/github-oauth-client/client-secret
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: github-oauth-client
+            mountPath: /etc/toolchain-manager/github-oauth-client
+            readOnly: true
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.volumes
+          content:
+            name: github-oauth-client
+            secret:
+              secretName: github-app
+              defaultMode: 0440
+              items: [{key: client-secret, path: client-secret}]
+      - template: templates/deployment.yaml
+        notContains:
+          path: spec.template.spec.containers[0].args
+          content: --grant-app=github
+      - template: templates/mcpserver.yaml
+        notExists:
+          path: spec.auth.providerApps
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: register https://toolchain-manager.example.com/connect/github/callback as the App's callback URL
+
+  - it: takes muster's grant without the App's client, deprecated
+    asserts:
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].args
+          content: --grant-app=github
+      - template: templates/deployment.yaml
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_ID
+          any: true
+      - template: templates/mcpserver.yaml
+        equal:
+          path: spec.auth.providerApps
+          value: [github]
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "DEPRECATED: github.oauth.client is not set"
+
+  - it: names the deprecated top-level serviceMonitor in the notes
+    set:
+      serviceMonitor: {enabled: true}
+    template: templates/NOTES.txt
+    asserts:
+      - matchRegexRaw:
+          pattern: "serviceMonitor: use observability.metrics.serviceMonitor"
+
+  - it: serves the App's client from more than one replica and warns that grants live in memory
+    set:
+      replicaCount: 2
+      oauth:
+        authorizationServer:
+          enabled: true
+          openIDProvider:
+            type: dex
+            issuer: https://dex.example.com
+            client: {id: toolchain-manager, secretKeyRef: {name: toolchain-manager-dex, key: client-secret}}
+      github:
+        oauth:
+          client:
+            id: Iv23liexample
+            secretKeyRef: {name: github-app}
+    asserts:
+      - template: templates/deployment.yaml
+        equal:
+          path: spec.replicas
+          value: 2
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "WARNING: the people's GitHub grants live in the pod's memory"
+
+  - it: does not warn about memory with Valkey storage
+    set:
+      oauth:
+        storage: {type: valkey, valkey: {address: valkey:6379}}
+        authorizationServer:
+          enabled: true
+          openIDProvider:
+            type: dex
+            issuer: https://dex.example.com
+            client: {id: toolchain-manager, secretKeyRef: {name: toolchain-manager-dex, key: client-secret}}
+      github:
+        oauth:
+          client:
+            id: Iv23liexample
+            secretKeyRef: {name: github-app}
+    template: templates/NOTES.txt
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "grants live in the pod's memory"
+
+  - it: signs the person in at its own authorization server and keeps the grants in Valkey
+    set:
+      replicaCount: 2
+      oauth:
+        storage: {type: valkey, valkey: {address: "valkey.agent-platform.svc:6379"}}
+        authorizationServer:
+          enabled: true
+          openIDProvider:
+            type: dex
+            issuer: "http://dex.dex.svc:5556/dex"
+            client: {id: toolchain-manager, secretKeyRef: {name: toolchain-manager-dex, key: client-secret}}
+      github:
+        oauth:
+          client:
+            id: Iv23liexample
+            secretKeyRef: {name: github-app}
+      networkPolicy: {enabled: true}
+      ciliumNetworkPolicy: {enabled: true}
+    asserts:
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_PROVIDER, value: dex}
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_DEX_CLIENT_ID, value: toolchain-manager}
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_STORAGE_BACKEND, value: valkey}
+      - template: templates/deployment.yaml
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_ENABLE_AUTHORIZATION_SERVER, value: "false"}
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TOOLCHAIN_MANAGER_GITHUB_OAUTH_CLIENT_ID
+            value: Iv23liexample
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "grants live in the pod's memory"
+      - template: templates/networkpolicy.yaml
+        contains:
+          path: spec.egress
+          content:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: dex
+            ports:
+              - {port: 5556, protocol: TCP}
+      - template: templates/networkpolicy.yaml
+        contains:
+          path: spec.egress
+          content:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: agent-platform
+            ports:
+              - {port: 6379, protocol: TCP}
+      - template: templates/ciliumnetworkpolicy.yaml
+        contains:
+          path: spec.egress
+          content:
+            toEndpoints:
+              - matchLabels:
+                  io.kubernetes.pod.namespace: agent-platform
+            toPorts:
+              - ports:
+                  - {port: "6379", protocol: TCP}

@@ -1,169 +1,225 @@
-# The Deployment's OAuth settings: mcp-oauth's OAUTH_* variables from the
-# oauth.* layout, else from the deprecated auth.* keys, which render the same
-# variables.
+# The Deployment's OAuth settings: helm-mcp-lib's OAUTH_* variables from the
+# oauth layout, as a resource server only, and the encryption key the
+# library generates and keeps.
 #
 # Run with: helm unittest helm/toolchain-manager
 suite: oauth settings
 templates:
   - templates/deployment.yaml
+  - templates/oauth-encryption-key.yaml
   - templates/sources-configmap.yaml
 release:
   name: toolchain-manager
   namespace: agent-platform
+kubernetesProvider:
+  scheme:
+    "v1/ServiceAccount":
+      gvr:
+        version: v1
+        resource: serviceaccounts
+      namespaced: true
+    "v1/Secret":
+      gvr:
+        version: v1
+        resource: secrets
+      namespaced: true
 tests:
-  - it: renders no OAuth variable without a trusted issuer
+  - it: renders no OAuth variable and no encryption key without a trusted issuer
     asserts:
       - template: templates/deployment.yaml
         notContains:
           path: spec.template.spec.containers[0].env
           content:
-            name: OAUTH_ENABLE_AUTHORIZATION_SERVER
-            value: "false"
-      - template: templates/deployment.yaml
-        notContains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: OAUTH_TRUSTED_ISSUERS
+            name: OAUTH_ISSUER
           any: true
-
-  - it: trusts Dex from the deprecated auth.dex keys
-    set:
-      global:
-        domain: example.com
-      auth:
-        dex:
-          issuerURL: https://dex.example.com/
-          caSecret: {name: dex-ca, key: ca.pem}
-        trustedAudiences: [dex-k8s-authenticator]
-      muster:
-        mcpServer:
-          requiredAudiences: [muster]
-    asserts:
       - template: templates/deployment.yaml
-        contains:
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OAUTH_ENCRYPTION_KEY_FILE
+          any: true
+      - template: templates/oauth-encryption-key.yaml
+        hasDocuments:
+          count: 0
+
+  - it: trusts the issuers of the oauth layout and advertises the OpenID Provider
+    set:
+      global: {domain: example.com}
+      oauth:
+        resourceServer:
+          trustedIssuers:
+            - issuer: https://dex.example.com
+              jwksURI: https://dex.example.com/keys
+              audiences: [muster]
+              openIDProvider: true
+              certificateAuthority:
+                secretKeyRef: {name: dex-ca, key: ca.pem}
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: OAUTH_TRUSTED_ISSUERS
-            value: '[{"acceptedTypHeaders":["","JWT"],"allowPrivateIPJWKSHosts":["dex.example.com"],"audiences":["dex-k8s-authenticator","muster"],"caFile":"/etc/toolchain-manager/dex-ca/ca.pem","issuer":"https://dex.example.com","jwksURI":"https://dex.example.com/keys","openIDProvider":true}]'
-      - template: templates/deployment.yaml
-        contains:
+            value: '[{"audiences":["muster"],"caFile":"/etc/mcp-oauth/trusted-issuer-0-ca.crt","issuer":"https://dex.example.com","jwksURI":"https://dex.example.com/keys","openIDProvider":true}]'
+      - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: OAUTH_AUTHORIZATION_SERVERS
             value: https://dex.example.com
-      - template: templates/deployment.yaml
-        contains:
+      - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: OAUTH_ISSUER
             value: https://toolchain-manager.example.com
-      - template: templates/deployment.yaml
-        notContains:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OAUTH_ENABLE_AUTHORIZATION_SERVER
+            value: "false"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS
+            value: "false"
+      - notContains:
           path: spec.template.spec.containers[0].env
           content:
             name: OAUTH_ALLOW_INSECURE_HTTP
-            value: "true"
-      - template: templates/deployment.yaml
-        contains:
-          path: spec.template.spec.volumes
+          any: true
+      - contains:
+          path: spec.template.spec.volumes[0].projected.sources
           content:
-            name: dex-ca
             secret:
-              secretName: dex-ca
-      - template: templates/deployment.yaml
-        notContains:
+              name: dex-ca
+              items: [{key: ca.pem, path: trusted-issuer-0-ca.crt}]
+      - contains:
           path: spec.template.spec.containers[0].args
-          content: --dex-issuer-url=https://dex.example.com/
+          content: --sources-file=/etc/toolchain-manager/sources/sources.yaml
 
-  - it: takes trusted issuers, authorization servers and the issuer from the oauth layout
+  - it: takes the authorization servers, the issuer and the resource as set
     set:
       oauth:
         resourceServer:
-          authorizationServers: [https://dex.example.com]
+          resource: https://toolchain-manager.example.com/mcp
+          authorizationServers: [https://login.example.com]
           trustedIssuers:
-            - issuer: https://dex.example.com
-              jwksURI: https://dex.example.com/keys
-              audiences: [muster]
-              certificateAuthority:
-                secretKeyRef: {name: dex-ca, key: ca.crt}
+            - {issuer: https://dex.example.com, jwksURI: https://dex.example.com/keys, audiences: [muster]}
           requireResourceAccessTokens: true
         authorizationServer:
-          issuer: https://toolchain-manager.example.com
-      auth:
-        dex:
-          issuerURL: https://ignored.example.com
-        trustedAudiences: [ignored]
+          issuer: https://tm.example.com
+    template: templates/deployment.yaml
     asserts:
-      - template: templates/deployment.yaml
-        contains:
+      - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: OAUTH_TRUSTED_ISSUERS
-            value: '[{"audiences":["muster"],"caFile":"/etc/toolchain-manager/trusted-issuer-ca/0/ca.crt","issuer":"https://dex.example.com","jwksURI":"https://dex.example.com/keys"}]'
-      - template: templates/deployment.yaml
-        contains:
+            name: OAUTH_AUTHORIZATION_SERVERS
+            value: https://login.example.com
+      - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: OAUTH_ISSUER
-            value: https://toolchain-manager.example.com
-      - template: templates/deployment.yaml
-        notContains:
+            value: https://tm.example.com
+      - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: OAUTH_ALLOW_INSECURE_HTTP
-            value: "true"
-      - template: templates/deployment.yaml
-        contains:
+            name: OAUTH_RESOURCE
+            value: https://toolchain-manager.example.com/mcp
+      - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS
             value: "true"
-      - template: templates/deployment.yaml
-        contains:
-          path: spec.template.spec.containers[0].volumeMounts
-          content:
-            name: trusted-issuer-ca-0
-            mountPath: /etc/toolchain-manager/trusted-issuer-ca/0
-            readOnly: true
 
-  - it: needs an https issuer or global.domain with a trusted issuer
-    set:
-      auth:
-        dex:
-          issuerURL: https://dex.example.com
-        trustedAudiences: [muster]
-    asserts:
-      - template: templates/deployment.yaml
-        failedTemplate:
-          errorPattern: oauth.authorizationServer.issuer is required
-
-  - it: needs an authorization server to advertise
+  - it: allows an http issuer on another host than loopback
     set:
       oauth:
         resourceServer:
           trustedIssuers:
-            - issuer: https://dex.example.com
-              jwksURI: https://dex.example.com/keys
-              audiences: [muster]
+            - {issuer: https://dex.example.com, jwksURI: https://dex.example.com/keys, audiences: [muster], openIDProvider: true}
+        authorizationServer:
+          issuer: http://toolchain-manager.agent-platform.svc:8080
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OAUTH_ALLOW_INSECURE_HTTP
+            value: "true"
+
+  - it: mounts the encryption key the library generates, and keeps it in a Secret
+    set:
+      global: {domain: example.com}
+      oauth:
+        resourceServer:
+          trustedIssuers:
+            - {issuer: https://dex.example.com, jwksURI: https://dex.example.com/keys, audiences: [muster], openIDProvider: true}
+    kubernetesProvider:
+      objects:
+        - apiVersion: v1
+          kind: ServiceAccount
+          metadata: {name: default, namespace: agent-platform}
     asserts:
       - template: templates/deployment.yaml
-        failedTemplate:
-          errorPattern: "oauth.resourceServer.authorizationServers names no issuer"
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OAUTH_ENCRYPTION_KEY_FILE
+            value: /etc/mcp-oauth/encryption-key
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.volumes[0].projected.sources
+          content:
+            secret:
+              name: toolchain-manager-oauth-encryption-key
+              items: [{key: encryption-key, path: encryption-key}]
+      - template: templates/oauth-encryption-key.yaml
+        equal:
+          path: metadata.name
+          value: toolchain-manager-oauth-encryption-key
+      - template: templates/oauth-encryption-key.yaml
+        equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+
+  - it: reads the encryption key from oauth.encryptionKey.secretKeyRef
+    set:
+      global: {domain: example.com}
+      oauth:
+        encryptionKey:
+          secretKeyRef: {name: own-key, key: key}
+        resourceServer:
+          trustedIssuers:
+            - {issuer: https://dex.example.com, jwksURI: https://dex.example.com/keys, audiences: [muster], openIDProvider: true}
+    kubernetesProvider:
+      objects:
+        - apiVersion: v1
+          kind: ServiceAccount
+          metadata: {name: default, namespace: agent-platform}
+    asserts:
+      - template: templates/deployment.yaml
+        contains:
+          path: spec.template.spec.volumes[0].projected.sources
+          content:
+            secret:
+              name: own-key
+              items: [{key: key, path: encryption-key}]
+      - template: templates/oauth-encryption-key.yaml
+        hasDocuments:
+          count: 0
 
   - it: renders the allowed hosts and trusted origins
     set:
       mcp:
         allowedHosts: [toolchain-manager.example.com]
         allowedOrigins: [https://portal.example.com, https://other.example.com]
+    template: templates/deployment.yaml
     asserts:
-      - template: templates/deployment.yaml
-        contains:
+      - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: MCP_ALLOWED_HOSTS
             value: toolchain-manager.example.com
-      - template: templates/deployment.yaml
-        contains:
+      - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: MCP_ALLOWED_ORIGINS
