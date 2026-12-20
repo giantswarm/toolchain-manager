@@ -117,7 +117,8 @@ func (f *fakeSource) addPull(branch, sha string) map[string]any {
 	defer f.mu.Unlock()
 	n := 7 + len(f.pulls)
 	pr := map[string]any{"number": n, "html_url": fmt.Sprintf("https://github.com/acme/tools/pull/%d", n), "state": "open",
-		"head": map[string]any{"ref": branch, "sha": sha, "repo": map[string]any{"full_name": "acme/tools"}}}
+		"head": map[string]any{"ref": branch, "sha": sha, "repo": map[string]any{"id": 42, "full_name": "acme/tools"}},
+		"base": map[string]any{"ref": "main", "repo": map[string]any{"id": 42}}}
 	f.pulls = append([]map[string]any{pr}, f.pulls...)
 	return pr
 }
@@ -243,7 +244,7 @@ func TestCreateHoldsAHandWrittenDockerfileToItsName(t *testing.T) {
 
 func TestBuildStatusFollowsThePullRequestToItsRelease(t *testing.T) {
 	c, f, _ := acmeCatalog(t, nil)
-	pr := f.addPull("toolchain/jq_a1", "head")
+	pr := f.addPull("toolchain/jq", "head")
 	step := func(want string) *Build {
 		t.Helper()
 		res, err := c.BuildStatus(as("grant"), "", "jq", 0, false)

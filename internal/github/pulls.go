@@ -2,93 +2,55 @@ package github
 
 import (
 	"context"
-	"strings"
-	"time"
 
 	gogithub "github.com/google/go-github/v93/github"
+
+	"github.com/giantswarm/gitops-commit/forge"
+	forgegithub "github.com/giantswarm/gitops-commit/forge/github"
 )
 
-// PullRequest is a pull request as the person's token reads it.
-type PullRequest struct {
-	Number         int        `json:"number"`
-	HTMLURL        string     `json:"html_url"`
-	Title          string     `json:"title"`
-	State          string     `json:"state"`
-	MergedAt       *time.Time `json:"merged_at"`
-	MergeCommitSHA string     `json:"merge_commit_sha"`
-	HeadRef        string     `json:"head_ref"`
-	HeadSHA        string     `json:"head_sha"`
-	Author         string     `json:"author"`
-}
-
-// Merged reports whether the pull request was merged.
-func (p PullRequest) Merged() bool { return p.MergedAt != nil }
-
 // Pull reads pull request number.
-func (c *Client) Pull(ctx context.Context, token, repository string, number int) (PullRequest, error) {
+func (c *Client) Pull(ctx context.Context, token, repository string, number int) (forge.PullRequestRecord, error) {
 	repo, gh, err := c.repo(token, repository)
 	if err != nil {
-		return PullRequest{}, err
+		return forge.PullRequestRecord{}, err
 	}
 	pr, _, err := gh.PullRequests.Get(ctx, repo.Owner, repo.Name, number)
 	if err != nil {
-		return PullRequest{}, apiError(err)
+		return forge.PullRequestRecord{}, apiError(err)
 	}
-	return pullRequest(pr), nil
+	return pullRequestRecord(repo, pr), nil
 }
 
-// BranchSeparator separates a branch family's prefix from the suffix each
-// pull request of the family gets, as gitops-commit's forge.OpenOne names
-// them.
-const BranchSeparator = "_"
-
-// maxPullPages bounds PullsOf: the newest 300 pull requests of a repository.
-const maxPullPages = 3
-
-// PullsOf lists the pull requests of the repository itself, open and
-// closed, newest first, whose head is prefix or a branch of its family,
-// prefix+BranchSeparator+suffix.
-func (c *Client) PullsOf(ctx context.Context, token, repository, prefix string) ([]PullRequest, error) {
-	repo, gh, err := c.repo(token, repository)
+// LatestPullRequestForBranchFamily reads the latest build pull request as the caller.
+func (c *Client) LatestPullRequestForBranchFamily(ctx context.Context, token, repository, branchPrefix string) (forge.PullRequestRecord, bool, error) {
+	repo, err := Repo(repository)
 	if err != nil {
-		return nil, err
+		return forge.PullRequestRecord{}, false, err
 	}
-	var prs []PullRequest
-	opts := &gogithub.PullRequestListOptions{State: "all", Sort: "created", Direction: "desc", ListOptions: gogithub.ListOptions{PerPage: 100}}
-	for range maxPullPages {
-		page, resp, err := gh.PullRequests.List(ctx, repo.Owner, repo.Name, opts)
-		if err != nil {
-			return nil, apiError(err)
-		}
-		for _, pr := range page {
-			head := pr.GetHead()
-			ref := head.GetRef()
-			if !strings.EqualFold(head.GetRepo().GetFullName(), repository) {
-				continue
-			}
-			if ref == prefix || strings.HasPrefix(ref, prefix+BranchSeparator) {
-				prs = append(prs, pullRequest(pr))
-			}
-		}
-		if resp.NextPage == 0 {
-			break
-		}
-		opts.Page = resp.NextPage
+	remote, err := forgegithub.New(token, c.options(c.cachedHTTPClient())...)
+	if err != nil {
+		return forge.PullRequestRecord{}, false, apiError(err)
 	}
-	return prs, nil
+	pr, found, err := remote.FindLatestPullRequestForBranchFamily(ctx, repo, branchPrefix)
+	return pr, found, apiError(err)
 }
 
-func pullRequest(pr *gogithub.PullRequest) PullRequest {
-	out := PullRequest{
-		Number: pr.GetNumber(), HTMLURL: pr.GetHTMLURL(), Title: pr.GetTitle(), State: pr.GetState(),
-		MergeCommitSHA: pr.GetMergeCommitSHA(), HeadRef: pr.GetHead().GetRef(), HeadSHA: pr.GetHead().GetSHA(),
-		Author: pr.GetUser().GetLogin(),
+func pullRequestRecord(repo forge.Repository, pr *gogithub.PullRequest) forge.PullRequestRecord {
+	record := forge.PullRequestRecord{
+		PullRequest: forge.PullRequest{
+			Repository: repo, Number: pr.GetNumber(), URL: pr.GetHTMLURL(),
+			Head: pr.GetHead().GetRef(), Base: pr.GetBase().GetRef(), HeadSHA: pr.GetHead().GetSHA(),
+		},
+		State: forge.PullRequestStateOpen,
 	}
-	if pr.MergedAt != nil {
-		t := pr.MergedAt.Time
-		out.MergedAt = &t
+	switch {
+	case pr.GetMerged() || pr.MergedAt != nil:
+		record.State, record.MergeCommitSHA = forge.PullRequestStateMerged, pr.GetMergeCommitSHA()
+	case pr.GetState() == "closed":
+		record.State = forge.PullRequestStateClosed
 	}
-	return out
+	return record
 }
 
 // Job states of a commit's CI.

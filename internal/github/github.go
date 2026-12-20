@@ -71,6 +71,14 @@ func (c *Client) httpClient() *http.Client {
 // rest is go-github acting with token, its reads through the cache. An empty
 // token asks anonymously, which reaches a public repository.
 func (c *Client) rest(token string) (*gogithub.Client, error) {
+	opts := c.options(c.cachedHTTPClient())
+	if token != "" {
+		opts = append(opts, gogithub.WithAuthToken(token))
+	}
+	return gogithub.NewClient(opts...)
+}
+
+func (c *Client) cachedHTTPClient() *http.Client {
 	c.cacheOnce.Do(func() {
 		base := c.httpClient()
 		upstream := base.Transport
@@ -82,11 +90,7 @@ func (c *Client) rest(token string) (*gogithub.Client, error) {
 			Transport: revalidate{cachingTransport(varyByCredential{upstream})},
 		}
 	})
-	opts := c.options(c.cached)
-	if token != "" {
-		opts = append(opts, gogithub.WithAuthToken(token))
-	}
-	return gogithub.NewClient(opts...)
+	return c.cached
 }
 
 func (c *Client) options(hc *http.Client) []gogithub.ClientOptionsFunc {

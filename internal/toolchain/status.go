@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/giantswarm/gitops-commit/forge"
+
 	"github.com/giantswarm/toolchain-manager/internal/github"
 	"github.com/giantswarm/toolchain-manager/internal/registry"
 	"github.com/giantswarm/toolchain-manager/internal/source"
@@ -113,7 +115,7 @@ func (c *Catalog) BuildStatus(ctx context.Context, ref, name string, pull int, w
 
 func (c *Catalog) build(ctx context.Context, token string, src source.Source, name string, number int) (*Build, error) {
 	b := &Build{Toolchain: name, Source: src.Name, Repository: src.Repository}
-	var pr github.PullRequest
+	var pr forge.PullRequestRecord
 	var err error
 	if number > 0 {
 		pr, err = c.GitHub.Pull(ctx, token, src.Repository, number)
@@ -121,13 +123,14 @@ func (c *Catalog) build(ctx context.Context, token string, src source.Source, na
 			return nil, fmt.Errorf("%s has no pull request %d", src.Repository, number)
 		}
 	} else {
-		var prs []github.PullRequest
-		prs, err = c.GitHub.PullsOf(ctx, token, src.Repository, CreateBranchPrefix(name))
-		if err == nil && len(prs) == 0 {
-			return nil, fmt.Errorf("%s has no pull request from %s: create_toolchain opens one, or name its number as pull", src.Repository, CreateBranchPrefix(name)+github.BranchSeparator+"*")
+		branchPrefix := CreateBranchPrefix(name)
+		var found bool
+		pr, found, err = c.GitHub.LatestPullRequestForBranchFamily(ctx, token, src.Repository, branchPrefix)
+		if errors.Is(err, forge.ErrPullRequestSearchLimit) {
+			return nil, fmt.Errorf("%s has no recent pull request for %s: provide its number as pull", src.Repository, branchPrefix)
 		}
-		if err == nil {
-			pr = prs[0]
+		if err == nil && !found {
+			return nil, fmt.Errorf("%s has no pull request from %s: create_toolchain opens one, or provide its number as pull", src.Repository, branchPrefix)
 		}
 	}
 	if errors.Is(err, github.ErrNotFound) {
@@ -136,12 +139,12 @@ func (c *Catalog) build(ctx context.Context, token string, src source.Source, na
 	if err != nil {
 		return nil, err
 	}
-	b.Pull, b.PullURL = pr.Number, pr.HTMLURL
-	switch {
-	case pr.Merged():
+	b.Pull, b.PullURL = pr.Number, pr.URL
+	switch pr.State {
+	case forge.PullRequestStateMerged:
 		b.Commit = pr.MergeCommitSHA
 		return b, c.merged(ctx, token, src, b)
-	case pr.State != "open":
+	case forge.PullRequestStateClosed:
 		b.State = StateClosed
 		return b, nil
 	}

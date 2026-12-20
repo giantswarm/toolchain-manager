@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/giantswarm/mcp-oauth/handler"
+	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-oauth/oauthtest"
 	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/giantswarm/mcp-oauth/security"
@@ -184,7 +185,7 @@ func TestGitHubGrants_ServesTheConnectFlowAndAsksForTheGrant(t *testing.T) {
 	require.NoError(t, os.WriteFile(secret, []byte("app-secret\n"), 0o600))
 	mux := http.NewServeMux()
 
-	grants, err := o.GitHubGrants(mux, GitHubOAuthClient{ClientID: "Iv1.app", ClientSecretFile: secret})
+	grants, err := o.GitHubGrants(mux, oauthconfig.GitHubAppClientSettings{ClientID: "Iv1.app", ClientSecretFile: secret})
 	require.NoError(t, err)
 	ctx := handler.ContextWithUserInfo(t.Context(), &providers.UserInfo{ID: oauthtest.Subject, Issuer: idp.Issuer})
 	_, err = grants.Token(ctx)
@@ -200,6 +201,6 @@ func TestGitHubGrants_ServesTheConnectFlowAndAsksForTheGrant(t *testing.T) {
 	require.Equal(t, idp.Issuer+"/auth", signIn.Scheme+"://"+signIn.Host+signIn.Path)
 	require.Equal(t, oauthtest.ClientID, signIn.Query().Get("client_id"))
 
-	_, err = o.GitHubGrants(http.NewServeMux(), GitHubOAuthClient{ClientID: "Iv1.app", ClientSecretFile: filepath.Join(t.TempDir(), "missing")})
+	_, err = o.GitHubGrants(http.NewServeMux(), oauthconfig.GitHubAppClientSettings{ClientID: "Iv1.app", ClientSecretFile: filepath.Join(t.TempDir(), "missing")})
 	require.Error(t, err)
 }

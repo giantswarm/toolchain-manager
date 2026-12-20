@@ -7,7 +7,9 @@ A section is headed with the version that ships it (`## 0.10.0 — <title>`).
 A pull request that adds notes heads them `## Next — <title>`; the release
 renames each `Next` to its version.
 
-## Next — Shared libraries
+## v0.8.0
+
+### Shared libraries
 
 The chart renders through helm-mcp-lib 0.14.0, and each library block is
 validated by the library's schema of that block. The keys deprecated in 0.6.0
@@ -95,13 +97,15 @@ before the next release.
   default. It reaches the API server through the `kube-apiserver` entity, so
   it works where the NetworkPolicy's `ipBlock` does not.
 
-## Next — Release catalog and telemetry
+### Release catalog and telemetry
 
 - `list_toolchains` returns release and image metadata. For tools and Harnesses, call `describe_toolchain` for the selected version.
 - Call agent-manager's `toolchain_users` separately for a usage preview. `deprecate_toolchain` requires confirmation and no longer needs the outbound Muster URL or tool prefix; the chart accepts `muster.mcpUrl` and `muster.agentManagerToolsPrefix` and ignores them (see Shared libraries).
 - Update discovery reads public sources anonymously. Configure a read-only `TOOLCHAIN_MANAGER_UPDATES_GITHUB_TOKEN` (`updates.githubTokenSecretRef`) with access to private sources for background discovery.
 - Interactive `add_binary` downloads public release assets anonymously. `update_toolchain` checks GitHub release metadata with the caller's grant and uses public assets for the build. Private release assets require a separate build credential and publishing policy.
 - OTLP/HTTP Protobuf is now the chart default. Use your collector's OTLP/HTTP endpoint, usually port 4318. For an existing gRPC endpoint, set `observability.otel.protocol: grpc` explicitly.
+- Logs go to stderr as JSON with trace context. Set `OTEL_LOGS_EXPORTER=otlp` or `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` to send logs through OTLP.
+- GitHub App consent requires the client's URL-mode elicitation capability. Legacy MCP clients keep it in a session on the replica that accepted initialization. Use one replica or route each legacy session to its original replica. MCP 2026-07-28 carries capabilities on each request.
 
 ## 0.6.0 — mcp-oauth resource server and chart values on the shared layout
 

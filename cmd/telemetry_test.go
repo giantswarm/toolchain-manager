@@ -26,7 +26,7 @@ func TestTracesUseOTLPHTTP(t *testing.T) {
 		path, contentType string
 		payload           []byte
 	}
-	exports := make(chan export, 1)
+	exports := make(chan export, 2)
 	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		payload, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -40,27 +40,36 @@ func TestTracesUseOTLPHTTP(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
 	t.Setenv("OTEL_TRACES_EXPORTER", "otlp")
 	t.Setenv("OTEL_METRICS_EXPORTER", "none")
+	t.Setenv("OTEL_LOGS_EXPORTER", "otlp")
 	flushTelemetry, err := initTelemetry(t.Context())
 	require.NoError(t, err)
 
 	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/mcp", nil)
+	const queryValue = "private-query-fixture"
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/connect/github/callback?code="+queryValue, nil)
 	request.Header.Set("traceparent", "00-"+traceID+"-00f067aa0ba902b7-01")
-	traced(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	traced(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, queryValue, r.URL.Query().Get("code"))
+		slog.InfoContext(r.Context(), "handled test callback")
 		w.WriteHeader(http.StatusNoContent)
 	})).ServeHTTP(httptest.NewRecorder(), request)
 	flushTelemetry()
 
-	select {
-	case got := <-exports:
-		require.Equal(t, "/v1/traces", got.path)
-		require.Equal(t, "application/x-protobuf", got.contentType)
-		traceBytes, err := hex.DecodeString(traceID)
-		require.NoError(t, err)
-		require.Contains(t, string(got.payload), string(traceBytes))
-	default:
-		t.Fatal("collector received no OTLP/HTTP request")
+	traceBytes, err := hex.DecodeString(traceID)
+	require.NoError(t, err)
+	paths := map[string]bool{}
+	for range 2 {
+		select {
+		case got := <-exports:
+			paths[got.path] = true
+			require.Equal(t, "application/x-protobuf", got.contentType)
+			require.Contains(t, string(got.payload), string(traceBytes))
+			require.NotContains(t, string(got.payload), queryValue)
+		default:
+			t.Fatal("collector did not receive traces and logs")
+		}
 	}
+	require.Equal(t, map[string]bool{"/v1/traces": true, "/v1/logs": true}, paths)
 }
 
 func freePort(t *testing.T) int {

@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/giantswarm/mcp-oauth/instrumentation"
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-oauth/outbound"
 	"github.com/giantswarm/mcp-toolkit/health"
@@ -19,6 +20,7 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -148,15 +150,24 @@ func serve(ctx context.Context, o serveOptions) error {
 	}
 	mux := http.NewServeMux()
 	mcpOptions := []mcpserver.ServerOption{toolPolicy()}
+	transportOptions := []mcpserver.StreamableHTTPOption{mcpserver.WithStateLess(true)}
 	var oauth *server.OAuth
 	if authenticated {
+		settings.Instrumentation, err = instrumentation.New(instrumentation.Config{
+			Enabled: true, MeterProvider: otel.GetMeterProvider(), TracerProvider: otel.GetTracerProvider(),
+		})
+		if err != nil {
+			return fmt.Errorf("OAuth instrumentation: %w", err)
+		}
+		defer flush(settings.Instrumentation.Shutdown)
 		if oauth, err = server.NewOAuth(server.Config{
 			Settings: settings, MCPPath: o.mcpPath, MusterGrantApp: o.grantApp,
 		}, slog.Default()); err != nil {
 			return err
 		}
+		defer flush(oauth.Shutdown)
 		oauth.RegisterRoutes(mux)
-		grants, err := oauth.GitHubGrants(mux, server.GitHubOAuthClient{ClientID: o.appClientID, ClientSecretFile: o.appSecretFile, HTTPClient: githubHTTP})
+		grants, err := oauth.GitHubGrants(mux, oauthconfig.GitHubAppClientSettings{ClientID: o.appClientID, ClientSecretFile: o.appSecretFile, HTTPClient: githubHTTP})
 		if err != nil {
 			return err
 		}
@@ -166,6 +177,7 @@ func serve(ctx context.Context, o serveOptions) error {
 				return err
 			}
 			mcpOptions = append(mcpOptions, mcpserver.WithToolHandlerMiddleware(api.ConnectGitHub(elicitor)))
+			transportOptions = urlelicitationmcpgo.CallerBoundLegacySessionOptions(oauth.SessionOwner, time.Hour)
 		}
 		kube, err := o.kube()
 		if err != nil {
@@ -180,11 +192,11 @@ func serve(ctx context.Context, o serveOptions) error {
 		}
 	}
 	origins := httpx.OriginPolicyFromEnv()
-	streamable := mcpserver.NewStreamableHTTPServer(api.NewMCPServer(svc, version, mcpOptions...),
+	transportOptions = append(transportOptions,
 		mcpserver.WithEndpointPath(o.mcpPath),
-		mcpserver.WithStateLess(true),
 		mcpserver.WithAllowedHosts(origins.AllowedHosts...),
 	)
+	streamable := mcpserver.NewStreamableHTTPServer(api.NewMCPServer(svc, version, mcpOptions...), transportOptions...)
 	var mcpHandler http.Handler = streamable
 	if oauth != nil {
 		mcpHandler = oauth.Protect(mcpHandler)

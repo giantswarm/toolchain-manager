@@ -24,8 +24,15 @@ var jane = &providers.UserInfo{ID: "jane", Issuer: "https://dex.example"}
 
 type owners struct{}
 
-func (owners) SubjectIdentifier(u *providers.UserInfo) (providers.SubjectIdentifier, error) {
-	return providers.SubjectIdentifier{Issuer: u.Issuer, Subject: u.ID}, nil
+func (owners) UserGrantKey(ctx context.Context, registrationName string) (thirdparty.GrantKey, error) {
+	user, ok := handler.UserInfoFromContext(ctx)
+	if !ok || user == nil {
+		return thirdparty.GrantKey{}, thirdparty.ErrUnverifiedCaller
+	}
+	if user.IsOBO() {
+		return thirdparty.GrantKey{}, thirdparty.ErrDelegatedCaller
+	}
+	return thirdparty.GrantKey{Owner: providers.SubjectIdentifier{Issuer: user.Issuer, Subject: user.ID}, Client: registrationName}, nil
 }
 
 func newGrants(t *testing.T) *thirdparty.Grants {

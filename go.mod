@@ -4,9 +4,9 @@ go 1.26.0
 
 require (
 	github.com/bartventer/httpcache v0.14.0
-	github.com/giantswarm/gitops-commit v0.24.0
-	github.com/giantswarm/mcp-oauth v1.42.0
-	github.com/giantswarm/mcp-toolkit v0.23.6
+	github.com/giantswarm/gitops-commit v0.25.0
+	github.com/giantswarm/mcp-oauth v1.43.0
+	github.com/giantswarm/mcp-toolkit v0.24.0
 	github.com/giantswarm/mcp-toolkit/telemetry v0.3.0
 	github.com/google/go-github/v93 v93.0.0
 	github.com/mark3labs/mcp-go v1.10.0
@@ -78,6 +78,7 @@ require (
 	github.com/x448/float16 v0.8.4 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
+	go.opentelemetry.io/contrib/bridges/otelslog v0.21.1 // indirect
 	go.opentelemetry.io/contrib/bridges/prometheus v0.73.0 // indirect
 	go.opentelemetry.io/contrib/exporters/autoexport v0.73.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc v0.24.0 // indirect

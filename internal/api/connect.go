@@ -7,7 +7,6 @@ import (
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/giantswarm/mcp-oauth/thirdparty"
-	"github.com/giantswarm/mcp-toolkit/urlelicitation"
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -28,35 +27,21 @@ type Elicitor = urlelicitationmcpgo.Elicitor[*providers.UserInfo]
 // else with a tool error that leaves the URL out. A call retried after the
 // person accepted reads only the server's own grant.
 func ConnectGitHub(elicitor *Elicitor) mcpserver.ToolHandlerMiddleware {
-	return func(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
-		return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			user, ok := handler.UserInfoFromContext(ctx)
-			if !ok || user == nil {
-				return next(ctx, req)
-			}
-			if req.Params.RequestState != "" {
-				answer, err := elicitor.Result(ctx, req, user)
-				if err != nil {
-					return nil, err
-				}
-				if answer != nil && answer.Key == connectGitHubKey {
-					if answer.Action != mcp.ElicitationResponseActionAccept {
-						return mcp.NewToolResultError("you declined to authorize the toolchain-manager's GitHub App; call again to be asked once more"), nil
-					}
-					ctx = githubgrant.ContextWithConnectAccepted(ctx)
-				}
-			}
-			res, err := next(ctx, req)
+	middleware := urlelicitationmcpgo.URLElicitationRequiredMiddleware(elicitor, connectGitHubKey, handler.UserInfoFromContext,
+		func(err error) (string, string, bool) {
 			required, ok := errors.AsType[*thirdparty.AuthorizationRequiredError](err)
 			if !ok {
-				return res, err
+				return "", "", false
 			}
-			return elicitor.Elicit(ctx, req, user, urlelicitation.URLParams{
-				Key:     connectGitHubKey,
-				Message: "Authorize the toolchain-manager's GitHub App: it reads and writes the toolchain sources as you. Then call the tool again.",
-				URL:     required.ConnectURL,
-			}, nil)
-		}
+			return "Authorize the toolchain-manager's GitHub App to read and write toolchain sources as you.", required.ConnectURL, true
+		})
+	return func(next mcpserver.ToolHandlerFunc) mcpserver.ToolHandlerFunc {
+		return middleware(func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			if answer, ok := urlelicitationmcpgo.ElicitationResultFromContext(ctx); ok && answer.Key == connectGitHubKey {
+				ctx = githubgrant.ContextWithConnectAccepted(ctx)
+			}
+			return next(ctx, req)
+		})
 	}
 }
 

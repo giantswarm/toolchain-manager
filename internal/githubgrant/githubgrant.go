@@ -10,7 +10,6 @@ import (
 	"errors"
 
 	"github.com/giantswarm/mcp-oauth/handler"
-	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/giantswarm/mcp-oauth/thirdparty"
 )
 
@@ -28,22 +27,21 @@ var ErrNotGranted = errors.New("grant the toolchain-manager's GitHub App: the ma
 // the person's own and does not pass to an agent.
 var ErrDelegated = errors.New("an agent acting for you does not receive your GitHub authorization: call the tool yourself")
 
-// SubjectIdentifier maps a verified caller to the owner of their grants:
-// mcp-oauth's *server.Server.
-type SubjectIdentifier interface {
-	SubjectIdentifier(*providers.UserInfo) (providers.SubjectIdentifier, error)
+// GrantKeyReader resolves an authenticated user's third-party grant key.
+type GrantKeyReader interface {
+	UserGrantKey(context.Context, string) (thirdparty.GrantKey, error)
 }
 
 // Grants are the people's grants of the App.
 type Grants struct {
 	grants *thirdparty.Grants
-	owners SubjectIdentifier
+	keys   GrantKeyReader
 }
 
-// New returns the grants held in grants, keyed by owners. With a nil grants
+// New returns the grants held in grants, keyed by keys. With a nil grants
 // only the token muster attached is taken.
-func New(grants *thirdparty.Grants, owners SubjectIdentifier) *Grants {
-	return &Grants{grants: grants, owners: owners}
+func New(grants *thirdparty.Grants, keys GrantKeyReader) *Grants {
+	return &Grants{grants: grants, keys: keys}
 }
 
 // Token returns the caller's access token. It returns an
@@ -88,6 +86,13 @@ func (g *Grants) TokenRejected(ctx context.Context, token string) error {
 }
 
 func (g *Grants) key(ctx context.Context) (thirdparty.GrantKey, error) {
+	if g.keys != nil {
+		key, err := g.keys.UserGrantKey(ctx, ClientRegistration)
+		if errors.Is(err, thirdparty.ErrDelegatedCaller) {
+			return thirdparty.GrantKey{}, ErrDelegated
+		}
+		return key, err
+	}
 	user, ok := handler.UserInfoFromContext(ctx)
 	if !ok || user == nil {
 		return thirdparty.GrantKey{}, errors.New("no verified caller")
@@ -95,14 +100,7 @@ func (g *Grants) key(ctx context.Context) (thirdparty.GrantKey, error) {
 	if user.IsOBO() {
 		return thirdparty.GrantKey{}, ErrDelegated
 	}
-	if g.owners == nil {
-		return thirdparty.GrantKey{}, nil
-	}
-	owner, err := g.owners.SubjectIdentifier(user)
-	if err != nil {
-		return thirdparty.GrantKey{}, errors.New("no verified issuer and subject for your GitHub authorization")
-	}
-	return thirdparty.GrantKey{Owner: owner, Client: ClientRegistration}, nil
+	return thirdparty.GrantKey{}, nil
 }
 
 type (
