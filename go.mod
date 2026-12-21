@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/bartventer/httpcache v0.14.0
 	github.com/giantswarm/gitops-commit v0.25.0
-	github.com/giantswarm/mcp-oauth v1.43.0
+	github.com/giantswarm/mcp-oauth v1.44.0
 	github.com/giantswarm/mcp-toolkit v0.24.0
 	github.com/giantswarm/mcp-toolkit/telemetry v0.3.0
 	github.com/google/go-github/v93 v93.0.0
