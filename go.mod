@@ -1,10 +1,10 @@
 module github.com/giantswarm/toolchain-manager
 
-go 1.26.7
+go 1.27.0
 
 require (
 	github.com/bartventer/httpcache v0.14.0
-	github.com/giantswarm/gitops-commit v0.25.1
+	github.com/giantswarm/gitops-commit v0.25.4
 	github.com/giantswarm/mcp-oauth v1.44.0
 	github.com/giantswarm/mcp-toolkit v0.26.0
 	github.com/giantswarm/mcp-toolkit/k8s v0.8.0
