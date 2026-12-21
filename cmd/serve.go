@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/giantswarm/mcp-oauth/handler"
+
 	"github.com/giantswarm/mcp-oauth/instrumentation"
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-oauth/outbound"
@@ -177,7 +179,7 @@ func serve(ctx context.Context, o serveOptions) error {
 				return err
 			}
 			mcpOptions = append(mcpOptions, mcpserver.WithToolHandlerMiddleware(api.ConnectGitHub(elicitor)))
-			transportOptions = urlelicitationmcpgo.CallerBoundLegacySessionOptions(oauth.SessionOwner, time.Hour)
+			transportOptions = urlelicitationmcpgo.CallerBoundLegacySessionOptions(handler.AuthorizationContextID, time.Hour)
 		}
 		kube, err := o.kube()
 		if err != nil {
