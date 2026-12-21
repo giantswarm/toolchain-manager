@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,8 +10,10 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers"
@@ -58,7 +61,7 @@ func newManager(t *testing.T, objs ...client.Object) *Manager {
 		t.Fatal(err)
 	}
 	m := &Manager{
-		Client:      fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.ToolchainSource{}).WithObjects(objs...).Build(),
+		Client:      fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.ToolchainSource{}).WithObjects(objs...).WithInterceptorFuncs(newUIDs()).Build(),
 		Namespace:   ns,
 		Configured:  []Configured{{Repository: "giantswarm/agent-toolchains", Registry: "gsoci.azurecr.io/giantswarm/agent-toolchains"}},
 		Owners:      Owners{Groups: []string{"platform-admins"}},
@@ -71,6 +74,17 @@ func newManager(t *testing.T, objs ...client.Object) *Manager {
 		t.Fatal(err)
 	}
 	return m
+}
+
+// newUIDs gives each created object a new uid, as the API server does and
+// the fake client does not.
+func newUIDs() interceptor.Funcs {
+	var created int
+	return interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		created++
+		obj.SetUID(types.UID(fmt.Sprintf("uid-%d", created)))
+		return c.Create(ctx, obj, opts...)
+	}}
 }
 
 func as(user *providers.UserInfo, grant string) context.Context {
@@ -96,10 +110,10 @@ func TestAddWaitsForTheOwnersApproval(t *testing.T) {
 		t.Errorf("a developer's source is %s, offered %v; want Pending, not offered", s.Phase, s.Offered)
 	}
 
-	if _, err := m.Approve(as(alice, ""), "acme/tools"); err == nil || !strings.Contains(err.Error(), "not an owner") {
+	if _, err := m.Approve(as(alice, ""), "acme/tools", ""); err == nil || !strings.Contains(err.Error(), "not an owner") {
 		t.Errorf("a developer approved: %v", err)
 	}
-	s2, err := m.Approve(as(owner, ""), "acme-tools")
+	s2, err := m.Approve(as(owner, ""), "acme-tools", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,21 +204,21 @@ func TestRemove(t *testing.T) {
 	if _, err := m.Add(as(alice, "grant"), add); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Remove(as(bob, ""), "acme/tools"); err == nil || !strings.Contains(err.Error(), "added by alice@example.com") {
+	if _, err := m.Remove(as(bob, ""), "acme/tools", ""); err == nil || !strings.Contains(err.Error(), "added by alice@example.com") {
 		t.Errorf("bob removed alice's source: %v", err)
 	}
 	// The same email without the IdP's word for it is not alice.
 	mallory := &providers.UserInfo{ID: "m", Email: "alice@example.com"}
-	if _, err := m.Remove(as(mallory, ""), "acme/tools"); err == nil {
+	if _, err := m.Remove(as(mallory, ""), "acme/tools", ""); err == nil {
 		t.Errorf("an unverified email removed alice's source")
 	}
-	if _, err := m.Remove(as(owner, ""), "giantswarm-agent-toolchains"); err == nil || !strings.Contains(err.Error(), "configuration") {
+	if _, err := m.Remove(as(owner, ""), "giantswarm-agent-toolchains", ""); err == nil || !strings.Contains(err.Error(), "configuration") {
 		t.Errorf("a configured source removed: %v", err)
 	}
-	if _, err := m.Remove(as(alice, ""), "acme/nothing"); err == nil || !strings.Contains(err.Error(), "no source") {
+	if _, err := m.Remove(as(alice, ""), "acme/nothing", ""); err == nil || !strings.Contains(err.Error(), "no source") {
 		t.Errorf("an unknown source removed: %v", err)
 	}
-	s, err := m.Remove(as(alice, ""), "ACME/tools")
+	s, err := m.Remove(as(alice, ""), "ACME/tools", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +229,7 @@ func TestRemove(t *testing.T) {
 	if _, err := m.Add(as(alice, "grant"), add); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Remove(as(owner, ""), "acme-tools"); err != nil {
+	if _, err := m.Remove(as(owner, ""), "acme-tools", ""); err != nil {
 		t.Fatal(err)
 	}
 	list, _ := m.List(as(alice, ""))
@@ -278,5 +292,106 @@ func TestAddKeepsTheOwningTeamAndTheChannelsID(t *testing.T) {
 	list, err := m.List(as(alice, ""))
 	if err != nil || len(list) != 2 || list[1].SlackChannel != "C0123ABCDE" || list[1].Team != "team-tools" {
 		t.Errorf("list = %+v, %v", list, err)
+	}
+}
+
+// addedSource is the added source acme/tools as list_sources answers it.
+func addedSource(t *testing.T, m *Manager) Source {
+	t.Helper()
+	list, err := m.List(as(alice, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range list {
+		if s.Repository == "acme/tools" {
+			return s
+		}
+	}
+	t.Fatalf("acme/tools not listed: %+v", list)
+	return Source{}
+}
+
+func TestListAnswersAnETagForAddedSourcesOnly(t *testing.T) {
+	m := newManager(t)
+	if _, err := m.Add(as(alice, "grant"), add); err != nil {
+		t.Fatal(err)
+	}
+	list, err := m.List(as(alice, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range list {
+		if (s.Origin == OriginAdded) != (s.ETag != "") {
+			t.Errorf("%s (%s) etag = %q", s.Repository, s.Origin, s.ETag)
+		}
+	}
+}
+
+func TestApproveChecksTheETag(t *testing.T) {
+	m := newManager(t)
+	if _, err := m.Add(as(alice, "grant"), add); err != nil {
+		t.Fatal(err)
+	}
+	read := addedSource(t, m)
+	if _, err := m.Approve(as(owner, ""), "acme-tools", "W/stale"); err == nil || !strings.Contains(err.Error(), "changed since you read it") {
+		t.Fatalf("a stale etag approved: %v", err)
+	}
+	if s := addedSource(t, m); s.Phase != v1alpha1.PhasePending {
+		t.Errorf("a refused approval wrote %+v", s)
+	}
+	approved, err := m.Approve(as(owner, ""), "acme-tools", read.ETag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if approved.ETag == read.ETag {
+		t.Errorf("the approval left the etag %q", approved.ETag)
+	}
+	if _, err := m.Approve(as(owner, ""), "acme-tools", read.ETag); err == nil {
+		t.Errorf("an etag read before the approval passed on an approved source")
+	}
+	if _, err := m.Approve(as(owner, ""), "acme-tools", approved.ETag); err != nil {
+		t.Errorf("approving an approved source with its etag: %v", err)
+	}
+}
+
+func TestAnETagReadBeforeARemoveAndAddRefusesTheApproval(t *testing.T) {
+	m := newManager(t)
+	if _, err := m.Add(as(alice, "grant"), add); err != nil {
+		t.Fatal(err)
+	}
+	read := addedSource(t, m)
+	if _, err := m.Remove(as(alice, ""), "acme-tools", read.ETag); err != nil {
+		t.Fatal(err)
+	}
+	again := add
+	again.Registry = "registry.elsewhere.io/toolchains"
+	if _, err := m.Add(as(alice, "grant"), again); err != nil {
+		t.Fatal(err)
+	}
+	if s := addedSource(t, m); s.ETag == read.ETag {
+		t.Fatalf("the source added again has the etag %q of the removed one", s.ETag)
+	}
+	if _, err := m.Approve(as(owner, ""), "acme-tools", read.ETag); err == nil {
+		t.Errorf("a source added again with another registry was approved on the removed one's etag")
+	}
+}
+
+func TestRemoveChecksTheETag(t *testing.T) {
+	m := newManager(t)
+	if _, err := m.Add(as(alice, "grant"), add); err != nil {
+		t.Fatal(err)
+	}
+	read := addedSource(t, m)
+	if _, err := m.Approve(as(owner, ""), "acme-tools", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Remove(as(alice, ""), "acme-tools", read.ETag); err == nil || !strings.Contains(err.Error(), "changed since you read it") {
+		t.Fatalf("a stale etag removed: %v", err)
+	}
+	if s := addedSource(t, m); s.Phase != v1alpha1.PhaseApproved {
+		t.Errorf("a refused removal changed %+v", s)
+	}
+	if _, err := m.Remove(as(alice, ""), "acme-tools", addedSource(t, m).ETag); err != nil {
+		t.Fatal(err)
 	}
 }

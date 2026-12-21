@@ -23,6 +23,7 @@ import (
 
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers"
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 
 	"github.com/giantswarm/toolchain-manager/api/v1alpha1"
 	"github.com/giantswarm/toolchain-manager/internal/github"
@@ -91,6 +92,34 @@ type Source struct {
 	AddedAt    *time.Time `json:"addedAt,omitempty"`
 	ApprovedBy string     `json:"approvedBy,omitempty"`
 	ApprovedAt *time.Time `json:"approvedAt,omitempty"`
+	// ETag is an added source's etag (ETag), for approve_source's and
+	// remove_source's etag; a configured source has none.
+	ETag string `json:"etag,omitempty"`
+}
+
+// resource is the ToolchainSource resource, as a conflict names it.
+var resource = v1alpha1.GroupVersion.WithResource("toolchainsources").GroupResource()
+
+// ETag is an added source's etag, as list_sources answers it and
+// approve_source and remove_source check it: its uid and generation, which
+// track the spec, and the review its status holds, which approve_source
+// writes without raising the generation. A source removed and added again
+// under its name has another uid, so an etag read before is refused.
+func ETag(s *v1alpha1.ToolchainSource) string {
+	approvedAt := ""
+	if s.Status.ApprovedAt != nil {
+		approvedAt = s.Status.ApprovedAt.UTC().Format(time.RFC3339)
+	}
+	return toolkitk8s.ETag(s, string(phase(s)), s.Status.ApprovedBy, approvedAt)
+}
+
+// checkETag refuses a write whose etag is not s's (ETag). An empty etag is
+// no check.
+func checkETag(s *v1alpha1.ToolchainSource, etag string) error {
+	if err := toolkitk8s.CheckETagValue(resource, s.Name, ETag(s), etag); err != nil {
+		return fmt.Errorf("%s has changed since you read it (etag is not its etag now), or was removed and added again: read it again with list_sources and decide on what it holds now", s.Spec.Repository)
+	}
+	return nil
 }
 
 // Manager keeps the sources.
@@ -297,8 +326,9 @@ func (m *Manager) Add(ctx context.Context, in AddInput) (AddResult, error) {
 	return AddResult{Source: &s, Message: msg}, nil
 }
 
-// Approve approves an added source; only an installation owner may.
-func (m *Manager) Approve(ctx context.Context, ref string) (Source, error) {
+// Approve approves an added source; only an installation owner may. A
+// nonempty etag that is not the source's (ETag) refuses the approval.
+func (m *Manager) Approve(ctx context.Context, ref, etag string) (Source, error) {
 	user, err := caller(ctx)
 	if err != nil {
 		return Source{}, err
@@ -308,6 +338,9 @@ func (m *Manager) Approve(ctx context.Context, ref string) (Source, error) {
 	}
 	src, err := m.added(ctx, ref)
 	if err != nil {
+		return Source{}, err
+	}
+	if err := checkETag(src, etag); err != nil {
 		return Source{}, err
 	}
 	if src.Status.Phase == v1alpha1.PhaseApproved {
@@ -322,7 +355,8 @@ func (m *Manager) Approve(ctx context.Context, ref string) (Source, error) {
 }
 
 // Remove removes an added source; the person who added it or an owner may.
-func (m *Manager) Remove(ctx context.Context, ref string) (Source, error) {
+// A nonempty etag that is not the source's (ETag) refuses the removal.
+func (m *Manager) Remove(ctx context.Context, ref, etag string) (Source, error) {
 	user, err := caller(ctx)
 	if err != nil {
 		return Source{}, err
@@ -334,7 +368,11 @@ func (m *Manager) Remove(ctx context.Context, ref string) (Source, error) {
 	if (src.Spec.AddedBySubject == "" || src.Spec.AddedBySubject != user.ID) && !m.Owners.Owns(user) {
 		return Source{}, fmt.Errorf("%s was added by %s: they or an installation owner remove it", src.Spec.Repository, src.Spec.AddedBy)
 	}
-	if err := m.Client.Delete(ctx, src, client.Preconditions{UID: &src.UID}); err != nil && !apierrors.IsNotFound(err) {
+	if err := checkETag(src, etag); err != nil {
+		return Source{}, err
+	}
+	version := src.ResourceVersion
+	if err := m.Client.Delete(ctx, src, client.Preconditions{UID: &src.UID, ResourceVersion: &version}); err != nil && !apierrors.IsNotFound(err) {
 		return Source{}, fmt.Errorf("remove %s: %w", src.Spec.Repository, err)
 	}
 	return view(src), nil
@@ -402,15 +440,20 @@ func CallerName(user *providers.UserInfo) string {
 	return user.ID
 }
 
-func view(s *v1alpha1.ToolchainSource) Source {
-	phase := s.Status.Phase
-	if phase == "" {
-		phase = v1alpha1.PhasePending
+// phase is s's phase as the tools show it: Pending until approved.
+func phase(s *v1alpha1.ToolchainSource) v1alpha1.Phase {
+	if s.Status.Phase == "" {
+		return v1alpha1.PhasePending
 	}
+	return s.Status.Phase
+}
+
+func view(s *v1alpha1.ToolchainSource) Source {
+	phase := phase(s)
 	out := Source{
 		Name: s.Name, Repository: s.Spec.Repository, URL: s.Spec.URL, Registry: s.Spec.Registry,
 		SlackChannel: s.Spec.SlackChannel, Team: s.Spec.Team, Origin: OriginAdded, Phase: phase, Offered: phase == v1alpha1.PhaseApproved,
-		AddedBy: s.Spec.AddedBy, ApprovedBy: s.Status.ApprovedBy,
+		AddedBy: s.Spec.AddedBy, ApprovedBy: s.Status.ApprovedBy, ETag: ETag(s),
 	}
 	if !s.CreationTimestamp.IsZero() {
 		t := s.CreationTimestamp.UTC()

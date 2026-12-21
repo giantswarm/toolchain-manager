@@ -235,6 +235,10 @@ Its contract-checked toolchains are then offered with no further approval. Appro
 ```json
 {
   "properties": {
+    "etag": {
+      "description": "The source's etag list_sources answered: refused when it changed since, or was removed and added again; read it again with list_sources",
+      "type": "string"
+    },
     "source": {
       "description": "The source's name or repository (owner/name), as list_sources shows it",
       "type": "string"
@@ -447,6 +451,10 @@ Its toolchains are no longer offered. Nothing in the repository or its registry 
 ```json
 {
   "properties": {
+    "etag": {
+      "description": "The source's etag list_sources answered: refused when it changed since, or was removed and added again; read it again with list_sources",
+      "type": "string"
+    },
     "source": {
       "description": "The source's name or repository (owner/name), as list_sources shows it",
       "type": "string"

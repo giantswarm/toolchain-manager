@@ -27,6 +27,7 @@ const sourcesInstructions = " The installation's toolchain sources are the repos
 func addSourceTools(s *mcpserver.MCPServer, m *source.Manager) {
 	t := &sourceTools{m: m}
 	ref := mcp.WithString("source", mcp.Required(), mcp.Description("The source's name or repository (owner/name), as list_sources shows it"))
+	etag := mcp.WithString("etag", mcp.Description("The source's etag list_sources answered: refused when it changed since, or was removed and added again; read it again with list_sources"))
 
 	s.AddTool(mcp.NewTool(ToolListSources,
 		mcp.WithOutputSchema[SourcesResult](),
@@ -53,7 +54,7 @@ func addSourceTools(s *mcpserver.MCPServer, m *source.Manager) {
 	s.AddTool(mcp.NewTool(ToolApproveSource,
 		mcp.WithOutputSchema[source.Source](),
 		tooldescmcpgo.Describe("Approve an added toolchain source, as an installation owner, so its toolchains are offered.", "Its contract-checked toolchains are then offered with no further approval. Approving an approved source changes nothing."),
-		ref,
+		ref, etag,
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),
@@ -63,7 +64,7 @@ func addSourceTools(s *mcpserver.MCPServer, m *source.Manager) {
 	s.AddTool(mcp.NewTool(ToolRemoveSource,
 		mcp.WithOutputSchema[source.Source](),
 		tooldescmcpgo.Describe("Remove an added toolchain source, as the person who added it or an installation owner.", "Its toolchains are no longer offered. Nothing in the repository or its registry changes. A source the installation's configuration names is removed there."),
-		ref,
+		ref, etag,
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(true),
 		mcp.WithIdempotentHintAnnotation(false),
@@ -103,7 +104,7 @@ func (t *sourceTools) add(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 }
 
 func (t *sourceTools) approve(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	src, err := t.m.Approve(ctx, req.GetString("source", ""))
+	src, err := t.m.Approve(ctx, req.GetString("source", ""), req.GetString("etag", ""))
 	if err != nil {
 		return toolError(err)
 	}
@@ -111,7 +112,7 @@ func (t *sourceTools) approve(ctx context.Context, req mcp.CallToolRequest) (*mc
 }
 
 func (t *sourceTools) remove(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	src, err := t.m.Remove(ctx, req.GetString("source", ""))
+	src, err := t.m.Remove(ctx, req.GetString("source", ""), req.GetString("etag", ""))
 	if err != nil {
 		return toolError(err)
 	}
