@@ -63,11 +63,6 @@ func NewOAuth(cfg Config, log *slog.Logger) (*OAuth, error) {
 	return &OAuth{runtime: runtime, cleanup: cleanup, cfg: cfg, log: log}, nil
 }
 
-// SessionOwner binds legacy MCP sessions to the user on a validated request.
-func (o *OAuth) SessionOwner(request *http.Request) string {
-	return o.runtime.SessionOwner(request)
-}
-
 // GitHubGrants serves the connect flow of client on mux, below the server's
 // issuer, and returns the people's grants of it. The connect flow signs the
 // person in at the server's own authorization server, so the settings need it
