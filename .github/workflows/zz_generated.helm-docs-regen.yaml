@@ -2,7 +2,7 @@
 #
 #    devctl
 #
-#    https://github.com/giantswarm/devctl/blob/c977798756bef9a735d31630cdfdde0352e7bf55/pkg/gen/input/workflows/internal/file/helm-docs-regen.yaml.template
+#    https://github.com/giantswarm/devctl/blob/341545086295dc03eee88e19eb929e0b36c0b9eb/pkg/gen/input/workflows/internal/file/helm-docs-regen.yaml.template
 #
 # Regenerates the files the generated pre-commit hooks derive from a chart's
 # values.yaml -- the helm-docs README and values.schema.json -- on Renovate and
