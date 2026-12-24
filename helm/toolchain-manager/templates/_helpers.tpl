@@ -200,59 +200,44 @@ authentication.
 {{- end -}}
 
 {{/*
-Where an http(s) URL is reached, as "<namespace>:<port>" for an in-cluster
-Service host (<svc>.<namespace>[.svc[.cluster.local]]), else ":<port>".
-Without a port in the URL: 443 for https, else 80. Empty for an empty URL.
-Usage: include "toolchain-manager.urlTarget" "http://klaus-gateway.klaus-gateway.svc.cluster.local:8080"
+The NetworkPolicy egress rules for the endpoints the manager calls beyond
+public HTTPS (443 everywhere, which the policies' own egress allows), as a
+JSON list of helm-mcp-lib.networkPolicy.egressRule: klaus-gateway, each
+trusted issuer's JWKS, the authorization server's Dex and the Valkey of
+oauth.storage (default port 6379) with authentication, the GitHub API and the
+OTLP collector.
 */}}
-{{- define "toolchain-manager.urlTarget" -}}
-{{- with . -}}
-{{- $url := urlParse (ternary . (printf "http://%s" .) (contains "://" .)) -}}
-{{- $hostPort := splitList ":" $url.host -}}
-{{- $port := ternary "443" "80" (eq $url.scheme "https") -}}
-{{- if eq (len $hostPort) 2 }}{{ $port = index $hostPort 1 }}{{ end -}}
-{{- $labels := splitList "." (first $hostPort) -}}
-{{- $namespace := "" -}}
-{{- if or (eq (len $labels) 2) (and (ge (len $labels) 3) (eq (index $labels 2) "svc")) -}}
-{{- $namespace = index $labels 1 -}}
-{{- end -}}
-{{- printf "%s:%s" $namespace $port -}}
-{{- end -}}
-{{- end -}}
-
-{{/*
-The endpoints the manager calls beyond public HTTPS (443 everywhere, which
-the policies' own egress allows), as a JSON list of {namespace, port}:
-klaus-gateway, each trusted issuer's JWKS, the authorization server's Dex and
-the Valkey of oauth.storage with authentication, the GitHub API and the OTLP
-collector. An empty namespace is any address.
-*/}}
-{{- define "toolchain-manager.egressTargets" -}}
-{{- $targets := list -}}
+{{- define "toolchain-manager.networkPolicy.egress" -}}
+{{- $endpoints := list -}}
 {{- if eq (include "toolchain-manager.auth" .) "true" -}}
 {{- with .Values.klausGateway.url -}}
-{{- $targets = append $targets (include "toolchain-manager.urlTarget" .) -}}
+{{- $endpoints = append $endpoints (dict "url" .) -}}
 {{- end -}}
 {{- range .Values.oauth.resourceServer.trustedIssuers -}}
-{{- $targets = append $targets (include "toolchain-manager.urlTarget" .jwksURI) -}}
-{{- end -}}
-{{- $settings := include "helm-mcp-lib.oauth.settings" . | fromJson -}}
-{{- range $settings.env -}}
-{{- if has .name (list "OAUTH_DEX_ISSUER_URL" "OAUTH_VALKEY_ADDR") -}}
-{{- $targets = append $targets (include "toolchain-manager.urlTarget" .value) -}}
+{{- with .jwksURI -}}
+{{- $endpoints = append $endpoints (dict "url" .) -}}
 {{- end -}}
 {{- end -}}
+{{- range (include "helm-mcp-lib.oauth.settings" . | fromJson).env -}}
+{{- if and .value (eq .name "OAUTH_DEX_ISSUER_URL") -}}
+{{- $endpoints = append $endpoints (dict "url" .value) -}}
+{{- else if and .value (eq .name "OAUTH_VALKEY_ADDR") -}}
+{{- $endpoints = append $endpoints (dict "url" .value "defaultPort" 6379) -}}
 {{- end -}}
-{{- $targets = append $targets (include "toolchain-manager.urlTarget" .Values.github.api) -}}
+{{- end -}}
+{{- end -}}
+{{- with .Values.github.api -}}
+{{- $endpoints = append $endpoints (dict "url" .) -}}
+{{- end -}}
 {{- with (include "helm-mcp-lib.otel.values" . | fromJson).endpoint -}}
-{{- $targets = append $targets (include "toolchain-manager.urlTarget" .) -}}
+{{- $endpoints = append $endpoints (dict "url" .) -}}
 {{- end -}}
-{{- $out := list -}}
-{{- range $targets | uniq -}}
-{{- if ne . ":443" -}}
-{{- $parts := splitList ":" . -}}
-{{- $out = append $out (dict "namespace" (first $parts) "port" (last $parts | int)) -}}
+{{- $rules := list -}}
+{{- range $endpoints -}}
+{{- $rule := include "helm-mcp-lib.networkPolicy.egressRule" (merge (dict "ctx" $) .) | fromJson -}}
+{{- if not (and (hasKey (first $rule.to) "ipBlock") (eq (int (first $rule.ports).port) 443)) -}}
+{{- $rules = append $rules $rule -}}
 {{- end -}}
 {{- end -}}
-{{- toJson $out -}}
+{{- toJson ($rules | uniq) -}}
 {{- end -}}

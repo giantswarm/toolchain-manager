@@ -12,7 +12,7 @@ MCP server that manages toolchains for coding agents, their sources, package sea
 
 | Repository | Name | Version |
 |------------|------|---------|
-| oci://gsoci.azurecr.io/charts/giantswarm | helm-mcp-lib | 0.14.2 |
+| oci://gsoci.azurecr.io/charts/giantswarm | helm-mcp-lib | 0.15.0 |
 
 ## Values
 

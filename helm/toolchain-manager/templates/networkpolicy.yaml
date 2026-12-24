@@ -1,16 +1,8 @@
 {{- /*
 The NetworkPolicy is helm-mcp-lib's (helm-mcp-lib.networkPolicy). The chart
 appends egress to the endpoints it calls beyond public HTTPS
-(toolchain-manager.egressTargets): the Service's namespace for an in-cluster
-host, every address otherwise.
+(toolchain-manager.networkPolicy.egress): the Service's namespace for an
+in-cluster host, every address otherwise.
 */}}
 {{- include "toolchain-manager.normalize" . }}
-{{- $egress := list }}
-{{- range include "toolchain-manager.egressTargets" . | fromJsonArray }}
-{{- $peer := dict "ipBlock" (dict "cidr" "0.0.0.0/0") }}
-{{- if .namespace }}
-{{- $peer = dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .namespace)) }}
-{{- end }}
-{{- $egress = append $egress (dict "to" (list $peer) "ports" (list (dict "port" (int .port) "protocol" "TCP"))) }}
-{{- end }}
-{{ include "helm-mcp-lib.networkPolicy" (dict "ctx" . "egress" $egress) }}
+{{ include "helm-mcp-lib.networkPolicy" (dict "ctx" . "egress" (include "toolchain-manager.networkPolicy.egress" . | fromJsonArray)) }}
