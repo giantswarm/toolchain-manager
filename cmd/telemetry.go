@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/http"
-	"net/url"
 	"os"
 	"time"
 
@@ -16,7 +14,6 @@ import (
 	"github.com/giantswarm/mcp-toolkit/toolpolicy"
 	policymcpgo "github.com/giantswarm/mcp-toolkit/toolpolicy/mcpgo"
 	mcpserver "github.com/mark3labs/mcp-go/server"
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 const serviceName = "toolchain-manager"
@@ -72,57 +69,5 @@ func flush(shutdown func(context.Context) error) {
 // result limit stay off: tool calls run as long as they did before and return
 // whole results.
 func toolPolicy() mcpserver.ServerOption {
-	return policymcpgo.New(toolpolicy.Options{Timeout: -1, Logger: slog.Default(), User: validatedUser})
-}
-
-// validatedUser is the caller mcp-oauth validated, logged by its LogValue.
-func validatedUser(ctx context.Context) slog.LogValuer {
-	user, ok := handler.UserInfoFromContext(ctx)
-	if !ok || user == nil {
-		return nil
-	}
-	return user
-}
-
-// traced turns an inbound W3C traceparent into a server span per request,
-// the probes excepted.
-func traced(h http.Handler) http.Handler {
-	type requestTargetKey struct{}
-	type requestTarget struct {
-		url *url.URL
-		uri string
-	}
-	instrumented := otelhttp.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if target, ok := r.Context().Value(requestTargetKey{}).(requestTarget); ok {
-			request := *r
-			request.URL = target.url
-			request.RequestURI = target.uri
-			h.ServeHTTP(w, &request)
-			r.Pattern = request.Pattern
-			return
-		}
-		h.ServeHTTP(w, r)
-	}), serviceName,
-		otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
-			if r.Pattern != "" {
-				return r.Pattern
-			}
-			return r.Method
-		}),
-		otelhttp.WithFilter(func(r *http.Request) bool {
-			return r.URL.Path != "/healthz" && r.URL.Path != "/readyz"
-		}),
-	)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RawQuery != "" {
-			target := requestTarget{url: r.URL, uri: r.RequestURI}
-			r = r.WithContext(context.WithValue(r.Context(), requestTargetKey{}, target))
-			sanitized := *r.URL
-			sanitized.RawQuery = ""
-			sanitized.ForceQuery = false
-			r.URL = &sanitized
-			r.RequestURI = sanitized.RequestURI()
-		}
-		instrumented.ServeHTTP(w, r)
-	})
+	return policymcpgo.New(toolpolicy.Options{Timeout: -1, Logger: slog.Default(), User: handler.UserLogValuer})
 }

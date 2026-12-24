@@ -18,6 +18,7 @@ import (
 	"github.com/giantswarm/mcp-oauth/outbound"
 	"github.com/giantswarm/mcp-toolkit/health"
 	"github.com/giantswarm/mcp-toolkit/httpx"
+	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	urlelicitationmcpgo "github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/spf13/cobra"
@@ -213,7 +214,7 @@ func serve(ctx context.Context, o serveOptions) error {
 	probes.Mount(mux)
 	srv := &http.Server{
 		Addr:              o.listen,
-		Handler:           traced(mux),
+		Handler:           tracing.HTTPHandler(mux, serviceName),
 		ReadHeaderTimeout: 10 * time.Second,
 		// No WriteTimeout: an MCP response stream outlives any fixed value.
 		IdleTimeout: 120 * time.Second,

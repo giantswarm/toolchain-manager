@@ -1,15 +1,15 @@
 {{- /*
 The CiliumNetworkPolicy is helm-mcp-lib's (helm-mcp-lib.ciliumNetworkPolicy).
 The chart appends egress to the endpoints it calls beyond public HTTPS
-(toolchain-manager.egressTargets): the pods of the Service's namespace for an
+(toolchain-manager.networkPolicy.egress): the pods of the Service's namespace for an
 in-cluster host, the cluster and the world otherwise.
 */}}
 {{- include "toolchain-manager.normalize" . }}
 {{- $egress := list }}
-{{- range include "toolchain-manager.egressTargets" . | fromJsonArray }}
-{{- $ports := list (dict "ports" (list (dict "port" (toString .port) "protocol" "TCP"))) }}
-{{- if .namespace }}
-{{- $egress = append $egress (dict "toEndpoints" (list (dict "matchLabels" (dict "io.kubernetes.pod.namespace" .namespace))) "toPorts" $ports) }}
+{{- range include "toolchain-manager.networkPolicy.egress" . | fromJsonArray }}
+{{- $ports := list (dict "ports" (list (dict "port" (toString (int (first .ports).port)) "protocol" "TCP"))) }}
+{{- with (first .to).namespaceSelector }}
+{{- $egress = append $egress (dict "toEndpoints" (list (dict "matchLabels" (dict "io.kubernetes.pod.namespace" (index .matchLabels "kubernetes.io/metadata.name")))) "toPorts" $ports) }}
 {{- else }}
 {{- $egress = append $egress (dict "toEntities" (list "cluster" "world") "toPorts" $ports) }}
 {{- end }}

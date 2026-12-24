@@ -15,6 +15,7 @@ import (
 
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers"
+	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -48,11 +49,11 @@ func TestTracesUseOTLPHTTP(t *testing.T) {
 	const queryValue = "private-query-fixture"
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/connect/github/callback?code="+queryValue, nil)
 	request.Header.Set("traceparent", "00-"+traceID+"-00f067aa0ba902b7-01")
-	traced(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	tracing.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, queryValue, r.URL.Query().Get("code"))
 		slog.InfoContext(r.Context(), "handled test callback")
 		w.WriteHeader(http.StatusNoContent)
-	})).ServeHTTP(httptest.NewRecorder(), request)
+	}), serviceName).ServeHTTP(httptest.NewRecorder(), request)
 	flushTelemetry()
 
 	traceBytes, err := hex.DecodeString(traceID)
