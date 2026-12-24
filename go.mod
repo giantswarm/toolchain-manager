@@ -6,7 +6,7 @@ require (
 	github.com/bartventer/httpcache v0.14.0
 	github.com/giantswarm/gitops-commit v0.25.4
 	github.com/giantswarm/mcp-oauth v1.45.1
-	github.com/giantswarm/mcp-toolkit v0.31.0
+	github.com/giantswarm/mcp-toolkit v0.31.5
 	github.com/giantswarm/mcp-toolkit/k8s v0.8.0
 	github.com/giantswarm/mcp-toolkit/telemetry v0.3.1
 	github.com/google/go-github/v93 v93.0.0
