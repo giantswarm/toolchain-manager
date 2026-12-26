@@ -3,7 +3,7 @@ package github
 import (
 	"context"
 
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 
 	"github.com/giantswarm/gitops-commit/forge"
 	forgegithub "github.com/giantswarm/gitops-commit/forge/github"
